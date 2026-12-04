@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infa2spark"
+version = "0.1.0"
+description = "Convert Informatica IICS mapping exports (XML) into Databricks PySpark notebooks"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["pyyaml>=6"]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "pyspark>=3.5,<4.1"]
+
+[project.scripts]
+infa2spark = "infa2spark.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "output"]
+addopts = "--import-mode=importlib -q"
