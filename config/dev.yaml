@@ -1,0 +1,30 @@
+# Environment config for the generated notebooks (selected with the notebook widget `env`).
+# The IICS export strips connection details, so they are filled in here.
+# Replace every <...> value before the first run; the notebook refuses to run with placeholders.
+
+# Databricks secret scope that holds the database credentials.
+secret_scope: <secret_scope_name>
+
+connections:
+  # Databricks Delta source: fact/VIEW/mv_pro_active_licenses_info
+  Conn_01609V0B0000000001EO:
+    type: delta
+    catalog: <unity_catalog_name>       # the view is read as <catalog>.fact.mv_pro_active_licenses_info
+    # schema_map: {fact: fact}          # optional: rename schemas if they differ in this workspace
+
+  # Oracle EDW: targets EDWODS.EDWODS_MV_PRO_ACTIVE_LICENSES_INFO, EDWODS.EDWODS_AUDIT_DETAIL; lookup EDWODS.EDWODS_JOB_RUN
+  Conn_01609V0B000000000005:
+    type: oracle_jdbc
+    url: jdbc:oracle:thin:@//<host>:<port>/<service_name>
+    user_secret: <secret key holding the user name>
+    password_secret: <secret key holding the password>
+    options:
+      batchsize: 10000      # rows per INSERT batch
+      fetchsize: 10000      # rows per fetch when reading (lookup table)
+
+runtime:
+  cache_reused_frames: true   # set to false on serverless compute, where caching is not available
+  count_rows: true            # log the number of rows written to each target
+
+# Values for $$PARAMETERS used in expressions (none in this mapping).
+params: {}

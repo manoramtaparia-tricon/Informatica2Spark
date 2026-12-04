@@ -1,0 +1,10 @@
+# Connections used by this pipeline. Copy into config/<env>.yaml and fill in the <...> values.
+connections:
+  Conn_01609V0B000000000005:  # target EDWODS.EDWODS_MV_PRO_ACTIVE_LICENSES_INFO, target EDWODS.EDWODS_AUDIT_DETAIL, lookup EDWODS.EDWODS_JOB_RUN
+    type: oracle_jdbc   # IICS export says ODBC/relational; assumed Oracle
+    url: jdbc:oracle:thin:@//<host>:<port>/<service_name>
+    user_secret: <secret key holding the user name>
+    password_secret: <secret key holding the password>
+  Conn_01609V0B0000000001EO:  # source via SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO
+    type: delta
+    catalog: <unity_catalog_name>
