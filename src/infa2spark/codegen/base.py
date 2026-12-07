@@ -9,6 +9,7 @@ from ..ir import model as m
 
 RULE = "rule"            # converted by a deterministic rule
 REVIEW = "review"        # converted by rule, but a person should check it (e.g. raw SQL filter)
+AI = "ai"                # converted by the language model; a person must review the generated cell
 UNSUPPORTED = "unsupported"  # not converted: the cell raises NotImplementedError
 
 
@@ -48,8 +49,9 @@ class ScalarLookup:
 class GenContext:
     """State shared by handlers while one pipeline is generated."""
 
-    def __init__(self, pipeline: m.Pipeline):
+    def __init__(self, pipeline: m.Pipeline, ai=None):
         self.pipeline = pipeline
+        self.ai = ai                          # optional AIConverter; None = rules only
         self.cells: list[Cell] = []
         self.results: dict[str, NodeResult] = {}
         self.expressions: list[ExpressionRecord] = []
@@ -68,7 +70,7 @@ class GenContext:
 
     def mark(self, node: m.Node, status: str, note: str) -> None:
         r = self.result(node)
-        order = {RULE: 0, REVIEW: 1, UNSUPPORTED: 2}
+        order = {RULE: 0, REVIEW: 1, AI: 1, UNSUPPORTED: 2}
         if order[status] > order[r.status]:
             r.status = status
         r.notes.append(note)

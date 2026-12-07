@@ -2,7 +2,7 @@
 
 Converts Informatica IICS mapping tasks (exported with **Download Mapping XML**) into PySpark notebooks for Databricks.
 
-The conversion is rule-based: the same XML always produces the same notebook. Anything the rules cannot convert is never dropped silently. The notebook cell raises `NotImplementedError` and the conversion report lists the item.
+The conversion is rule-based first: the same XML always produces the same notebook. Anything the rules cannot convert is never dropped silently. By default the notebook cell raises `NotImplementedError` and the conversion report lists the item. With `--ai`, a language model converts those leftover transformations instead (see **AI-assisted conversion** below).
 
 ```
 IICS XML  ->  parser  ->  intermediate representation (IR)  ->  code generators  ->  Databricks notebook
@@ -12,6 +12,35 @@ IICS XML  ->  parser  ->  intermediate representation (IR)  ->  code generators 
                                                                                        + conversion report
 ```
 
+## AI-assisted conversion
+
+Rules cover the transformation types listed below. For every other type (Filter, Router, Joiner, Sorter, Union, ...) the converter can ask a language model.
+
+```bash
+pip install -e ".[test,ai]"
+export ANTHROPIC_API_KEY=...        # an API key from console.anthropic.com (a Claude Pro chat plan has no API access)
+
+infa2spark convert examples/mtt_01609V0Z000000000LIJ_filter/mtt_01609V0Z000000000LIJ_filter.xml --out output --ai
+
+# or with Groq (free tier, key from console.groq.com/keys; no extra package needed)
+export GROQ_API_KEY=...
+infa2spark convert ... --out output --ai --ai-provider groq
+```
+
+How it works, per transformation that has no rule:
+
+1. The IR is turned into a request: the transformation's ports, expressions and properties (for a Filter, its condition), plus the columns that arrive from the upstream steps.
+2. The model returns one block of PySpark. It must define the DataFrame the next step expects, with exactly the right columns and types.
+3. The converter checks it: the code parses, uses nothing unsafe (no imports, no reading or writing tables, no files), and, when pyspark is installed, **runs on made-up data and returns the expected columns and types**. If a check fails, the model is told what was wrong and tries once more. If it still fails, the cell becomes the usual `NotImplementedError` stub and the report says why.
+4. The cell is labelled `AI-GENERATED` in the notebook, shown as "AI-generated, review" in the conversion report, and any assumption the model made appears as a `# REVIEW:` comment.
+5. Answers are stored in `ai_cache/` (one JSON file per request). The same request is answered from the cache, so reruns give identical notebooks and cost nothing. Commit the folder to keep reviewed answers. Delete a file to ask again.
+
+Options: `--ai-provider anthropic|groq` (or env `INFA2SPARK_AI_PROVIDER`), `--ai-model` (default `claude-sonnet-5-5` for Anthropic, `openai/gpt-oss-120b` for Groq, or env `INFA2SPARK_AI_MODEL`), `--ai-cache DIR`, `--ai-validate syntax` (skip running the code on made-up data).
+
+Limits: the checks prove the code runs and has the right shape, not that it behaves like Informatica. A person must review every AI-generated cell and compare results with IICS. The static checks stop mistakes, they are not a security sandbox.
+
+`examples/mtt_01609V0Z000000000LIJ_filter/` is the sample mapping with a Filter inserted (made by `scripts/make_filter_example.py`). Its condition also uses `REG_MATCH`, which has no expression rule. Without `--ai` it is reported as not converted. Tests for the AI step use a fake model (`tests/test_ai.py`), so they run offline.
+
 ## Repository layout
 
 ```
@@ -19,6 +48,7 @@ src/infa2spark/            the converter (runs on your laptop or in CI, not on D
   parser/                  reads the POWERMART XML into Python objects
   ir/                      builds, validates and exports the intermediate representation
   expressions/             Informatica expression language -> PySpark
+  ai/                      language-model fallback for transformations without a rule, with checks and cache
   codegen/handlers/        one module per transformation type
   packaging/               notebook, report, connection template, generated test
   cli.py                   `infa2spark convert` / `infa2spark inspect`
@@ -121,5 +151,5 @@ Nothing else changes: parser, IR, report, packaging and the runtime stay as they
 
 - Comparing results against IICS output in the real databases.
 - Reading the native IICS JSON export.
-- AI-assisted conversion of expressions or transformations without a rule.
+- AI-assisted conversion of single expressions (whole transformations are covered; an unknown function inside an Expression transformation still stops that cell).
 - Databricks Job or Asset Bundle definitions.
