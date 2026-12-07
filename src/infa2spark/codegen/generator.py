@@ -21,8 +21,9 @@ class GeneratedPipeline:
         return all(r.status != UNSUPPORTED for r in self.results)
 
 
-def generate(pipeline: m.Pipeline) -> GeneratedPipeline:
-    gen = GenContext(pipeline)
+def generate(pipeline: m.Pipeline, ai=None) -> GeneratedPipeline:
+    """`ai` is an optional AIConverter used for transformations that have no rule."""
+    gen = GenContext(pipeline, ai)
     for node in pipeline.nodes.values():
         handler = REGISTRY.get(node.kind, REGISTRY[m.UNSUPPORTED])
         gen.result(node)

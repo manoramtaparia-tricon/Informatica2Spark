@@ -1,0 +1,1616 @@
+diff --git a/README.md b/README.md
+index cb7e502..eef9889 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ Converts Informatica IICS mapping tasks (exported with **Download Mapping XML**) into PySpark notebooks for Databricks.
+ 
+-The conversion is rule-based: the same XML always produces the same notebook. Anything the rules cannot convert is never dropped silently. The notebook cell raises `NotImplementedError` and the conversion report lists the item.
++The conversion is rule-based first: the same XML always produces the same notebook. Anything the rules cannot convert is never dropped silently. By default the notebook cell raises `NotImplementedError` and the conversion report lists the item. With `--ai`, a language model converts those leftover transformations instead (see **AI-assisted conversion** below).
+ 
+ ```
+ IICS XML  ->  parser  ->  intermediate representation (IR)  ->  code generators  ->  Databricks notebook
+@@ -12,6 +12,35 @@ IICS XML  ->  parser  ->  intermediate representation (IR)  ->  code generators
+                                                                                        + conversion report
+ ```
+ 
++## AI-assisted conversion
++
++Rules cover the transformation types listed below. For every other type (Filter, Router, Joiner, Sorter, Union, ...) the converter can ask a language model.
++
++```bash
++pip install -e ".[test,ai]"
++export ANTHROPIC_API_KEY=...        # an API key from console.anthropic.com (a Claude Pro chat plan has no API access)
++
++infa2spark convert examples/mtt_01609V0Z000000000LIJ_filter/mtt_01609V0Z000000000LIJ_filter.xml --out output --ai
++
++# or with Groq (free tier, key from console.groq.com/keys; no extra package needed)
++export GROQ_API_KEY=...
++infa2spark convert ... --out output --ai --ai-provider groq
++```
++
++How it works, per transformation that has no rule:
++
++1. The IR is turned into a request: the transformation's ports, expressions and properties (for a Filter, its condition), plus the columns that arrive from the upstream steps.
++2. The model returns one block of PySpark. It must define the DataFrame the next step expects, with exactly the right columns and types.
++3. The converter checks it: the code parses, uses nothing unsafe (no imports, no reading or writing tables, no files), and, when pyspark is installed, **runs on made-up data and returns the expected columns and types**. If a check fails, the model is told what was wrong and tries once more. If it still fails, the cell becomes the usual `NotImplementedError` stub and the report says why.
++4. The cell is labelled `AI-GENERATED` in the notebook, shown as "AI-generated, review" in the conversion report, and any assumption the model made appears as a `# REVIEW:` comment.
++5. Answers are stored in `ai_cache/` (one JSON file per request). The same request is answered from the cache, so reruns give identical notebooks and cost nothing. Commit the folder to keep reviewed answers. Delete a file to ask again.
++
++Options: `--ai-provider anthropic|groq` (or env `INFA2SPARK_AI_PROVIDER`), `--ai-model` (default `claude-sonnet-5-5` for Anthropic, `openai/gpt-oss-120b` for Groq, or env `INFA2SPARK_AI_MODEL`), `--ai-cache DIR`, `--ai-validate syntax` (skip running the code on made-up data).
++
++Limits: the checks prove the code runs and has the right shape, not that it behaves like Informatica. A person must review every AI-generated cell and compare results with IICS. The static checks stop mistakes, they are not a security sandbox.
++
++`examples/mtt_01609V0Z000000000LIJ_filter/` is the sample mapping with a Filter inserted (made by `scripts/make_filter_example.py`). Its condition also uses `REG_MATCH`, which has no expression rule. Without `--ai` it is reported as not converted. Tests for the AI step use a fake model (`tests/test_ai.py`), so they run offline.
++
+ ## Repository layout
+ 
+ ```
+@@ -19,6 +48,7 @@ src/infa2spark/            the converter (runs on your laptop or in CI, not on D
+   parser/                  reads the POWERMART XML into Python objects
+   ir/                      builds, validates and exports the intermediate representation
+   expressions/             Informatica expression language -> PySpark
++  ai/                      language-model fallback for transformations without a rule, with checks and cache
+   codegen/handlers/        one module per transformation type
+   packaging/               notebook, report, connection template, generated test
+   cli.py                   `infa2spark convert` / `infa2spark inspect`
+@@ -121,5 +151,5 @@ Nothing else changes: parser, IR, report, packaging and the runtime stay as they
+ 
+ - Comparing results against IICS output in the real databases.
+ - Reading the native IICS JSON export.
+-- AI-assisted conversion of expressions or transformations without a rule.
++- AI-assisted conversion of single expressions (whole transformations are covered; an unknown function inside an Expression transformation still stops that cell).
+ - Databricks Job or Asset Bundle definitions.
+diff --git a/examples/mtt_01609V0Z000000000LIJ_filter/mtt_01609V0Z000000000LIJ_filter.xml b/examples/mtt_01609V0Z000000000LIJ_filter/mtt_01609V0Z000000000LIJ_filter.xml
+new file mode 100644
+index 0000000..82dfca6
+--- /dev/null
++++ b/examples/mtt_01609V0Z000000000LIJ_filter/mtt_01609V0Z000000000LIJ_filter.xml
+@@ -0,0 +1,546 @@
++<?xml version="1.0" encoding="UTF-8" standalone="no"?><!DOCTYPE POWERMART SYSTEM "powrmart.dtd">
++<POWERMART CREATION_DATE="12/04/2026 04:22:02" REPOSITORY_VERSION="162.73">
++    <REPOSITORY CODEPAGE="MS1252" DATABASETYPE="Oracle" NAME="IICSRepo" VERSION="162">
++        <FOLDER DESCRIPTION="folder" GROUP="Administrators" NAME="folder" OWNER="Administrator" PERMISSIONS="rwxrw-r--" SHARED="NOTSHARED" UUID="f1496797-18f8-4c0d-a6da-74409f2b0fe4">
++            <SOURCE BUSINESSNAME="fact/VIEW/mv_pro_active_licenses_info" DATABASETYPE="databricksdelta_databricksdelta" DBDNAME="Conn_01609V0B0000000001EO" NAME="mv_pro_active_licenses_info" OBJECTVERSION="1" OWNERNAME="APIUSER" VERSIONNUMBER="1">
++                <SOURCEFIELD BUSINESSNAME="date_id" DATATYPE="date" DESCRIPTION="field Desc" FIELDNUMBER="1" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="10" LEVEL="0" NAME="date_id" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="10" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="10" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="date_id" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="resource_id" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="2" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="resource_id" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="resource_id" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="platform" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="3" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="platform" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="platform" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="organization_xid" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="4" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="organization_xid" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="organization_xid" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="organization_sk" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="5" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="organization_sk" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="organization_sk" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="institution_name" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="6" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="institution_name" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="institution_name" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="user_xid" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="7" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="user_xid" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="user_xid" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="user_sk" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="8" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="user_sk" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="user_sk" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="start_datetime" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="9" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="start_datetime" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="start_datetime" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="end_datetime" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="10" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="end_datetime" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="end_datetime" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="country_code" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="11" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="country_code" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="country_code" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++                <SOURCEFIELD BUSINESSNAME="role_code" DATATYPE="string" DESCRIPTION="field Desc" FIELDNUMBER="12" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="2048" LEVEL="0" NAME="role_code" NULLABLE="NULL" OCCURS="0" OFFSET="0" PHYSICALLENGTH="2048" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="2048" REFERENCEDDBD="Conn_01609V0B0000000001EO" REFERENCEDFIELD="role_code" REFERENCEDTABLE="mv_pro_active_licenses_info" SCALE="0"/>
++            </SOURCE>
++            <TARGET CONSTRAINT="" DATABASETYPE="ODBC" NAME="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" OBJECTVERSION="1" TABLEOPTIONS="" VERSIONNUMBER="1">
++                <TARGETFIELD BUSINESSNAME="DATE_ID" DATATYPE="timestamp" DESCRIPTION="" FIELDNUMBER="1" KEYTYPE="NOT A KEY" NAME="DATE_ID" NULLABLE="NULL" PICTURETEXT="" PRECISION="23" SCALE="3"/>
++                <TARGETFIELD BUSINESSNAME="RESOURCE_ID" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="2" KEYTYPE="NOT A KEY" NAME="RESOURCE_ID" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="PLATFORM" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="3" KEYTYPE="NOT A KEY" NAME="PLATFORM" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="ORGANIZATION_XID" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="4" KEYTYPE="NOT A KEY" NAME="ORGANIZATION_XID" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="ORGANIZATION_SK" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="5" KEYTYPE="NOT A KEY" NAME="ORGANIZATION_SK" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="INSTITUTION_NAME" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="6" KEYTYPE="NOT A KEY" NAME="INSTITUTION_NAME" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="USER_XID" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="7" KEYTYPE="NOT A KEY" NAME="USER_XID" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="USER_SK" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="8" KEYTYPE="NOT A KEY" NAME="USER_SK" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="START_DATETIME" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="9" KEYTYPE="NOT A KEY" NAME="START_DATETIME" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="END_DATETIME" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="10" KEYTYPE="NOT A KEY" NAME="END_DATETIME" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="COUNTRY_CODE" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="11" KEYTYPE="NOT A KEY" NAME="COUNTRY_CODE" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="ROLE_CODE" DATATYPE="nvarchar" DESCRIPTION="" FIELDNUMBER="12" KEYTYPE="NOT A KEY" NAME="ROLE_CODE" NULLABLE="NULL" PICTURETEXT="" PRECISION="6000" SCALE="0"/>
++            </TARGET>
++            <TARGET CONSTRAINT="" DATABASETYPE="ODBC" NAME="EDWODS_AUDIT_DETAIL" OBJECTVERSION="1" TABLEOPTIONS="" VERSIONNUMBER="1">
++                <TARGETFIELD BUSINESSNAME="TYPE_CD" DATATYPE="varchar" DESCRIPTION="" FIELDNUMBER="1" KEYTYPE="NOT A KEY" NAME="TYPE_CD" NULLABLE="NOTNULL" PICTURETEXT="" PRECISION="15" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="METRICS_AREA_CD" DATATYPE="varchar" DESCRIPTION="" FIELDNUMBER="2" KEYTYPE="NOT A KEY" NAME="METRICS_AREA_CD" NULLABLE="NULL" PICTURETEXT="" PRECISION="30" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="RUN_ID" DATATYPE="double" DESCRIPTION="" FIELDNUMBER="3" KEYTYPE="NOT A KEY" NAME="RUN_ID" NULLABLE="NOTNULL" PICTURETEXT="" PRECISION="15" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="VALUE" DATATYPE="double" DESCRIPTION="" FIELDNUMBER="4" KEYTYPE="NOT A KEY" NAME="VALUE" NULLABLE="NOTNULL" PICTURETEXT="" PRECISION="15" SCALE="0"/>
++                <TARGETFIELD BUSINESSNAME="CREATION_DATE" DATATYPE="timestamp" DESCRIPTION="" FIELDNUMBER="5" KEYTYPE="NOT A KEY" NAME="CREATION_DATE" NULLABLE="NOTNULL" PICTURETEXT="" PRECISION="23" SCALE="3"/>
++                <TARGETFIELD BUSINESSNAME="ETL_SESSION_NAME" DATATYPE="varchar" DESCRIPTION="" FIELDNUMBER="6" KEYTYPE="NOT A KEY" NAME="ETL_SESSION_NAME" NULLABLE="NULL" PICTURETEXT="" PRECISION="100" SCALE="0"/>
++            </TARGET>
++            <MAPPING DESCRIPTION="Mapping0" ISVALID="YES" NAME="Mapping0" OBJECTVERSION="1" VERSIONNUMBER="1">
++                <TRANSFORMATION NAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" OBJECTVERSION="1" REUSABLE="NO" TYPE="Application Source Qualifier" VERSIONNUMBER="1">
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="date_id" EXPRESSIONTYPE="GENERAL" NAME="date_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="resource_id" EXPRESSIONTYPE="GENERAL" NAME="resource_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="platform" EXPRESSIONTYPE="GENERAL" NAME="platform" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_xid" EXPRESSIONTYPE="GENERAL" NAME="organization_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_sk" EXPRESSIONTYPE="GENERAL" NAME="organization_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="institution_name" EXPRESSIONTYPE="GENERAL" NAME="institution_name" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_xid" EXPRESSIONTYPE="GENERAL" NAME="user_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_sk" EXPRESSIONTYPE="GENERAL" NAME="user_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="start_datetime" EXPRESSIONTYPE="GENERAL" NAME="start_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="end_datetime" EXPRESSIONTYPE="GENERAL" NAME="end_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="country_code" EXPRESSIONTYPE="GENERAL" NAME="country_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="role_code" EXPRESSIONTYPE="GENERAL" NAME="role_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Output is deterministic" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Exec SQL" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Post SQL" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Output is repeatable" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                    <TABLEATTRIBUTE NAME="Force Nested Loop" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Output Is Deterministic" VALUE="YES"/>
++                    <TABLEATTRIBUTE NAME="Pre SQL" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Output Is Ordered" VALUE="YES"/>
++                    <TABLEATTRIBUTE NAME="Sql Override" VALUE=""/>
++                </TRANSFORMATION>
++                <TRANSFORMATION NAME="LKP_JOB_RUN" OBJECTVERSION="1" REUSABLE="NO" TYPE="Lookup Procedure" VERSIONNUMBER="1">
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" NAME="JOB_ID" PICTURETEXT="" PORTTYPE="LOOKUP" PRECISION="20" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" NAME="JOB_STATUS" PICTURETEXT="" PORTTYPE="LOOKUP" PRECISION="1" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="" NAME="JOB_START_DATE" PICTURETEXT="" PORTTYPE="LOOKUP" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="" NAME="JOB_END_DATE" PICTURETEXT="" PORTTYPE="LOOKUP" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="double" DEFAULTVALUE="" DESCRIPTION="" NAME="MASTER_RUN_ID" PICTURETEXT="" PORTTYPE="LOOKUP" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="double" DEFAULTVALUE="" DESCRIPTION="" NAME="RUN_ID" PICTURETEXT="" PORTTYPE="LOOKUP/RETURN/OUTPUT" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" NAME="IN_JOB_ID" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="20" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" NAME="IN_JOB_STATUS" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="1" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Cache File Name Prefix" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Lookup source is static" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Decimal Separator" VALUE="."/>
++                    <TABLEATTRIBUTE NAME="Thousand Separator" VALUE="None"/>
++                    <TABLEATTRIBUTE NAME="Lookup condition" VALUE="JOB_ID=IN_JOB_ID AND JOB_STATUS=IN_JOB_STATUS"/>
++                    <TABLEATTRIBUTE NAME="Subsecond Precision" VALUE="6"/>
++                    <TABLEATTRIBUTE NAME="Update Dynamic Cache Condition" VALUE="TRUE"/>
++                    <TABLEATTRIBUTE NAME="Null ordering" VALUE="Null Is Lowest Value"/>
++                    <TABLEATTRIBUTE NAME="Lookup cache persistent" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Lookup caching enabled" VALUE="YES"/>
++                    <TABLEATTRIBUTE NAME="Datetime Format" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Re-cache from lookup source" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Output Old Value On Update" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Lookup cache directory name" VALUE="$PMCacheDir"/>
++                    <TABLEATTRIBUTE NAME="Source Type" VALUE="Database"/>
++                    <TABLEATTRIBUTE NAME="Synchronize Dynamic Cache" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Connection Information" VALUE="Conn_01609V0B000000000005"/>
++                    <TABLEATTRIBUTE NAME="Pre-build lookup cache" VALUE="AUTO"/>
++                    <TABLEATTRIBUTE NAME="Case Sensitive String Comparison" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Insert Else Update" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Lookup Source Filter" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Lookup Data Cache Size" VALUE="AUTO"/>
++                    <TABLEATTRIBUTE NAME="Recache if Stale" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Lookup table name" VALUE="&quot;EDWODS&quot;.&quot;EDWODS_JOB_RUN&quot;"/>
++                    <TABLEATTRIBUTE NAME="Lookup Sql Override" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                    <TABLEATTRIBUTE NAME="Lookup Index Cache Size" VALUE="AUTO"/>
++                    <TABLEATTRIBUTE NAME="Dynamic Lookup Cache" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Lookup cache initialize" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Lookup policy on multiple match" VALUE="Use Any Value"/>
++                    <TABLEATTRIBUTE NAME="Sorted Input" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Update Else Insert" VALUE="NO"/>
++                </TRANSFORMATION>
++                <TRANSFORMATION NAME="EXP_EDW_FA4_HC" OBJECTVERSION="1" REUSABLE="NO" TYPE="Expression" VERSIONNUMBER="1">
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="date_id" EXPRESSIONTYPE="GENERAL" NAME="date_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="resource_id" EXPRESSIONTYPE="GENERAL" NAME="resource_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="platform" EXPRESSIONTYPE="GENERAL" NAME="platform" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_xid" EXPRESSIONTYPE="GENERAL" NAME="organization_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_sk" EXPRESSIONTYPE="GENERAL" NAME="organization_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="institution_name" EXPRESSIONTYPE="GENERAL" NAME="institution_name" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_xid" EXPRESSIONTYPE="GENERAL" NAME="user_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_sk" EXPRESSIONTYPE="GENERAL" NAME="user_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="start_datetime" EXPRESSIONTYPE="GENERAL" NAME="start_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="end_datetime" EXPRESSIONTYPE="GENERAL" NAME="end_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="country_code" EXPRESSIONTYPE="GENERAL" NAME="country_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="role_code" EXPRESSIONTYPE="GENERAL" NAME="role_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="integer" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="1" EXPRESSIONTYPE="GENERAL" NAME="O_INS_CHK" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="integer" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="1" EXPRESSIONTYPE="GENERAL" NAME="O_SRC_CHK" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="double" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION=":LKP.LKP_JOB_RUN('EXT_CLINICAL_REASONG','P')" EXPRESSIONTYPE="GENERAL" NAME="O_RUN_ID" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="'M_DBX_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO'" EXPRESSIONTYPE="GENERAL" NAME="O_SESSION_NAME" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="100" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="'EXT_CLINICAL_REASONG'" EXPRESSIONTYPE="GENERAL" NAME="O_METRICS_AREA_CD" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="'INS_CNT'" EXPRESSIONTYPE="GENERAL" NAME="O_INS_CNT" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="'SRC_CNT'" EXPRESSIONTYPE="GENERAL" NAME="O_SRC_CNT" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="SYSDATE" EXPRESSIONTYPE="GENERAL" NAME="O_LOAD_DATE" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                </TRANSFORMATION>
++                <TRANSFORMATION NAME="FIL_VALID_LICENSES" OBJECTVERSION="1" REUSABLE="NO" TYPE="Filter" VERSIONNUMBER="1">
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="date_id" EXPRESSIONTYPE="GENERAL" NAME="date_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="resource_id" EXPRESSIONTYPE="GENERAL" NAME="resource_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="platform" EXPRESSIONTYPE="GENERAL" NAME="platform" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_xid" EXPRESSIONTYPE="GENERAL" NAME="organization_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_sk" EXPRESSIONTYPE="GENERAL" NAME="organization_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="institution_name" EXPRESSIONTYPE="GENERAL" NAME="institution_name" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_xid" EXPRESSIONTYPE="GENERAL" NAME="user_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_sk" EXPRESSIONTYPE="GENERAL" NAME="user_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="start_datetime" EXPRESSIONTYPE="GENERAL" NAME="start_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="end_datetime" EXPRESSIONTYPE="GENERAL" NAME="end_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="country_code" EXPRESSIONTYPE="GENERAL" NAME="country_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="role_code" EXPRESSIONTYPE="GENERAL" NAME="role_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Filter Condition" VALUE="NOT ISNULL(country_code) AND UPPER(role_code) != 'ADMIN' AND REG_MATCH(user_xid, '^[0-9]+$')"/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                </TRANSFORMATION>
++                <TRANSFORMATION NAME="IUpdateStrategyNode8" OBJECTVERSION="1" REUSABLE="NO" TYPE="Update Strategy" VERSIONNUMBER="1">
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="date_id" EXPRESSIONTYPE="GENERAL" NAME="date_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="resource_id" EXPRESSIONTYPE="GENERAL" NAME="resource_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="platform" EXPRESSIONTYPE="GENERAL" NAME="platform" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_xid" EXPRESSIONTYPE="GENERAL" NAME="organization_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_sk" EXPRESSIONTYPE="GENERAL" NAME="organization_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="institution_name" EXPRESSIONTYPE="GENERAL" NAME="institution_name" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_xid" EXPRESSIONTYPE="GENERAL" NAME="user_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_sk" EXPRESSIONTYPE="GENERAL" NAME="user_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="start_datetime" EXPRESSIONTYPE="GENERAL" NAME="start_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="end_datetime" EXPRESSIONTYPE="GENERAL" NAME="end_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="country_code" EXPRESSIONTYPE="GENERAL" NAME="country_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="role_code" EXPRESSIONTYPE="GENERAL" NAME="role_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Forward Rejected Rows" VALUE="YES"/>
++                    <TABLEATTRIBUTE NAME="Update Strategy Expression" VALUE="DD_INSERT"/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                </TRANSFORMATION>
++                <TRANSFORMATION NAME="AGG_AUDIT_DETAILS" OBJECTVERSION="1" REUSABLE="NO" TYPE="Aggregator" VERSIONNUMBER="1">
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="date_id" EXPRESSIONTYPE="GENERAL" NAME="date_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="resource_id" EXPRESSIONTYPE="GENERAL" NAME="resource_id" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="platform" EXPRESSIONTYPE="GENERAL" NAME="platform" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_xid" EXPRESSIONTYPE="GENERAL" NAME="organization_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="organization_sk" EXPRESSIONTYPE="GENERAL" NAME="organization_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="institution_name" EXPRESSIONTYPE="GENERAL" NAME="institution_name" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_xid" EXPRESSIONTYPE="GENERAL" NAME="user_xid" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="user_sk" EXPRESSIONTYPE="GENERAL" NAME="user_sk" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="start_datetime" EXPRESSIONTYPE="GENERAL" NAME="start_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="end_datetime" EXPRESSIONTYPE="GENERAL" NAME="end_datetime" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="country_code" EXPRESSIONTYPE="GENERAL" NAME="country_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="field Desc" EXPRESSION="role_code" EXPRESSIONTYPE="GENERAL" NAME="role_code" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="2048" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_INS_CHK" EXPRESSIONTYPE="GENERAL" NAME="O_INS_CHK" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_SRC_CHK" EXPRESSIONTYPE="GENERAL" NAME="O_SRC_CHK" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="double" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_RUN_ID" EXPRESSIONTYPE="GENERAL" NAME="O_RUN_ID" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_SESSION_NAME" EXPRESSIONTYPE="GENERAL" NAME="O_SESSION_NAME" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="100" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_METRICS_AREA_CD" EXPRESSIONTYPE="GENERAL" NAME="O_METRICS_AREA_CD" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_INS_CNT" EXPRESSIONTYPE="GENERAL" NAME="O_INS_CNT" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_SRC_CNT" EXPRESSIONTYPE="GENERAL" NAME="O_SRC_CNT" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="10" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_LOAD_DATE" EXPRESSIONTYPE="GENERAL" NAME="O_LOAD_DATE" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="bigint" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="SUM(O_INS_CHK)" EXPRESSIONTYPE="GENERAL" NAME="OUT_TOTAL_INS" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="bigint" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="SUM(O_SRC_CHK)" EXPRESSIONTYPE="GENERAL" NAME="OUT_TOTAL_SRC" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="19" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Cache Directory" VALUE="$PMCacheDir"/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                    <TABLEATTRIBUTE NAME="Aggregator Index Cache Size" VALUE="AUTO"/>
++                    <TABLEATTRIBUTE NAME="Transformation Scope" VALUE="All Input"/>
++                    <TABLEATTRIBUTE NAME="Aggregator Data Cache Size" VALUE="AUTO"/>
++                    <TABLEATTRIBUTE NAME="Sorted Input" VALUE="YES"/>
++                </TRANSFORMATION>
++                <TRANSFORMATION NAME="NRM_AUDIT_DETAILS" OBJECTVERSION="1" REUSABLE="NO" TYPE="Normalizer" VERSIONNUMBER="1">
++                    <SOURCEFIELD BUSINESSNAME="O_RUN_ID" DATATYPE="number" DESCRIPTION="O_RUN_ID" FIELDNUMBER="1" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="15" LEVEL="1" NAME="O_RUN_ID" NULLABLE="NULL" OCCURS="1" OFFSET="0" PHYSICALLENGTH="15" PHYSICALOFFSET="0" PICTURETEXT="" PRECISION="15" SCALE="0" USAGE_FLAGS=""/>
++                    <SOURCEFIELD BUSINESSNAME="O_SESSION_NAME" DATATYPE="string" DESCRIPTION="O_SESSION_NAME" FIELDNUMBER="2" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="100" LEVEL="1" NAME="O_SESSION_NAME" NULLABLE="NULL" OCCURS="1" OFFSET="15" PHYSICALLENGTH="100" PHYSICALOFFSET="15" PICTURETEXT="" PRECISION="100" SCALE="0" USAGE_FLAGS=""/>
++                    <SOURCEFIELD BUSINESSNAME="O_METRICS_AREA_CD" DATATYPE="string" DESCRIPTION="O_METRICS_AREA_CD" FIELDNUMBER="3" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="15" LEVEL="1" NAME="O_METRICS_AREA_CD" NULLABLE="NULL" OCCURS="1" OFFSET="115" PHYSICALLENGTH="15" PHYSICALOFFSET="115" PICTURETEXT="" PRECISION="15" SCALE="0" USAGE_FLAGS=""/>
++                    <SOURCEFIELD BUSINESSNAME="O_LOAD_DATE" DATATYPE="string" DESCRIPTION="O_LOAD_DATE" FIELDNUMBER="4" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="29" LEVEL="1" NAME="O_LOAD_DATE" NULLABLE="NULL" OCCURS="1" OFFSET="130" PHYSICALLENGTH="29" PHYSICALOFFSET="130" PICTURETEXT="" PRECISION="29" SCALE="0" USAGE_FLAGS=""/>
++                    <SOURCEFIELD BUSINESSNAME="TYPE_CD" DATATYPE="string" DESCRIPTION="TYPE_CD" FIELDNUMBER="5" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="255" LEVEL="1" NAME="TYPE_CD" NULLABLE="NULL" OCCURS="2" OFFSET="159" PHYSICALLENGTH="255" PHYSICALOFFSET="159" PICTURETEXT="" PRECISION="255" SCALE="0" USAGE_FLAGS=""/>
++                    <SOURCEFIELD BUSINESSNAME="VALUE" DATATYPE="string" DESCRIPTION="VALUE" FIELDNUMBER="6" FIELDPROPERTY="0" FIELDTYPE="ELEMITEM" HIDDEN="NO" KEYTYPE="NOT A KEY" LENGTH="255" LEVEL="1" NAME="VALUE" NULLABLE="NULL" OCCURS="2" OFFSET="414" PHYSICALLENGTH="255" PHYSICALOFFSET="414" PICTURETEXT="" PRECISION="255" SCALE="0" USAGE_FLAGS=""/>
++                    <TRANSFORMFIELD DATATYPE="decimal" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_RUN_ID_in" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="15" REF_SOURCE_FIELD="O_RUN_ID" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_SESSION_NAME_in" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="100" REF_SOURCE_FIELD="O_SESSION_NAME" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_METRICS_AREA_CD_in" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="15" REF_SOURCE_FIELD="O_METRICS_AREA_CD" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_LOAD_DATE_in" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="29" REF_SOURCE_FIELD="O_LOAD_DATE" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="TYPE_CD_in1" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="255" REF_SOURCE_FIELD="TYPE_CD" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="TYPE_CD_in2" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="255" REF_SOURCE_FIELD="TYPE_CD" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="VALUE_in1" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="255" REF_SOURCE_FIELD="VALUE" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="VALUE_in2" PICTURETEXT="" PORTTYPE="INPUT" PRECISION="255" REF_SOURCE_FIELD="VALUE" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="decimal" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_RUN_ID" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="15" REF_SOURCE_FIELD="O_RUN_ID" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_SESSION_NAME" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="100" REF_SOURCE_FIELD="O_SESSION_NAME" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_METRICS_AREA_CD" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="15" REF_SOURCE_FIELD="O_METRICS_AREA_CD" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="O_LOAD_DATE" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="29" REF_SOURCE_FIELD="O_LOAD_DATE" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="TYPE_CD" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="255" REF_SOURCE_FIELD="TYPE_CD" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="ERROR('transformation error')" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="VALUE" PICTURETEXT="" PORTTYPE="OUTPUT" PRECISION="255" REF_SOURCE_FIELD="VALUE" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="bigint" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="GK_TYPE_CD" PICTURETEXT="" PORTTYPE="GENERATED KEY/OUTPUT" PRECISION="19" REF_SOURCE_FIELD="TYPE_CD" SCALE="0" SEQUENCE_GENERATOR_VALUE="1"/>
++                    <TRANSFORMFIELD DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="GCID_TYPE_CD" PICTURETEXT="" PORTTYPE="GENERATED COLUMN ID/OUTPUT" PRECISION="10" REF_SOURCE_FIELD="TYPE_CD" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="" EXPRESSIONTYPE="GENERAL" NAME="GCID_VALUE" PICTURETEXT="" PORTTYPE="GENERATED COLUMN ID/OUTPUT" PRECISION="10" REF_SOURCE_FIELD="VALUE" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Restart" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Reset" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Is Partitionable" VALUE="NO"/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                </TRANSFORMATION>
++                <TRANSFORMATION NAME="IUpdateStrategyNode9" OBJECTVERSION="1" REUSABLE="NO" TYPE="Update Strategy" VERSIONNUMBER="1">
++                    <TRANSFORMFIELD DATATYPE="decimal" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_RUN_ID" EXPRESSIONTYPE="GENERAL" NAME="O_RUN_ID" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_SESSION_NAME" EXPRESSIONTYPE="GENERAL" NAME="O_SESSION_NAME" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="100" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_METRICS_AREA_CD" EXPRESSIONTYPE="GENERAL" NAME="O_METRICS_AREA_CD" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="15" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="O_LOAD_DATE" EXPRESSIONTYPE="GENERAL" NAME="O_LOAD_DATE" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="29" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="TYPE_CD" EXPRESSIONTYPE="GENERAL" NAME="TYPE_CD" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="255" SCALE="0"/>
++                    <TRANSFORMFIELD DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="" EXPRESSION="VALUE" EXPRESSIONTYPE="GENERAL" NAME="VALUE" PICTURETEXT="" PORTTYPE="INPUT/OUTPUT" PRECISION="255" SCALE="0"/>
++                    <TABLEATTRIBUTE NAME="Forward Rejected Rows" VALUE="YES"/>
++                    <TABLEATTRIBUTE NAME="Update Strategy Expression" VALUE="DD_INSERT"/>
++                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>
++                </TRANSFORMATION>
++                <INSTANCE DBDNAME="Conn_01609V0B0000000001EO" NAME="mv_pro_active_licenses_info" TRANSFORMATION_NAME="mv_pro_active_licenses_info" TRANSFORMATION_TYPE="Source Definition" TYPE="SOURCE"/>
++                <INSTANCE INSTANCEUINAME="TGT_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" NAME="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TRANSFORMATION_NAME="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TRANSFORMATION_TYPE="Target Definition" TYPE="TARGET">
++                    <TABLEATTRIBUTE NAME="Update Override" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Target table Name" VALUE="EDWODS_MV_PRO_ACTIVE_LICENSES_INFO"/>
++                    <TABLEATTRIBUTE NAME="Pre SQL" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Post SQL" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Table Name Prefix" VALUE="EDWODS"/>
++                </INSTANCE>
++                <INSTANCE INSTANCEUINAME="TGT_AUDIT_DETAILS" NAME="EDWODS_AUDIT_DETAIL" TRANSFORMATION_NAME="EDWODS_AUDIT_DETAIL" TRANSFORMATION_TYPE="Target Definition" TYPE="TARGET">
++                    <TABLEATTRIBUTE NAME="Update Override" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Target table Name" VALUE="EDWODS_AUDIT_DETAIL"/>
++                    <TABLEATTRIBUTE NAME="Pre SQL" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Post SQL" VALUE=""/>
++                    <TABLEATTRIBUTE NAME="Table Name Prefix" VALUE="EDWODS"/>
++                </INSTANCE>
++                <INSTANCE INSTANCEUINAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" NAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" REUSABLE="NO" TRANSFORMATION_NAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TRANSFORMATION_TYPE="Application Source Qualifier" TYPE="TRANSFORMATION"/>
++                <INSTANCE NAME="LKP_JOB_RUN" REUSABLE="NO" TRANSFORMATION_NAME="LKP_JOB_RUN" TRANSFORMATION_TYPE="Lookup Procedure" TYPE="TRANSFORMATION"/>
++                <INSTANCE NAME="EXP_EDW_FA4_HC" REUSABLE="NO" TRANSFORMATION_NAME="EXP_EDW_FA4_HC" TRANSFORMATION_TYPE="Expression" TYPE="TRANSFORMATION"/>
++                <INSTANCE NAME="FIL_VALID_LICENSES" REUSABLE="NO" TRANSFORMATION_NAME="FIL_VALID_LICENSES" TRANSFORMATION_TYPE="Filter" TYPE="TRANSFORMATION"/>
++                <INSTANCE NAME="IUpdateStrategyNode8" REUSABLE="NO" TRANSFORMATION_NAME="IUpdateStrategyNode8" TRANSFORMATION_TYPE="Update Strategy" TYPE="TRANSFORMATION"/>
++                <INSTANCE NAME="AGG_AUDIT_DETAILS" REUSABLE="NO" TRANSFORMATION_NAME="AGG_AUDIT_DETAILS" TRANSFORMATION_TYPE="Aggregator" TYPE="TRANSFORMATION"/>
++                <INSTANCE NAME="NRM_AUDIT_DETAILS" REUSABLE="NO" TRANSFORMATION_NAME="NRM_AUDIT_DETAILS" TRANSFORMATION_TYPE="Normalizer" TYPE="TRANSFORMATION"/>
++                <INSTANCE NAME="IUpdateStrategyNode9" REUSABLE="NO" TRANSFORMATION_NAME="IUpdateStrategyNode9" TRANSFORMATION_TYPE="Update Strategy" TYPE="TRANSFORMATION"/>
++                <CONNECTOR FROMFIELD="date_id" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="date_id" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="resource_id" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="resource_id" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="platform" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="platform" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="organization_xid" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="organization_xid" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="organization_sk" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="organization_sk" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="institution_name" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="institution_name" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="user_xid" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="user_xid" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="user_sk" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="user_sk" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="start_datetime" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="start_datetime" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="end_datetime" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="end_datetime" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="country_code" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="country_code" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="role_code" FROMINSTANCE="mv_pro_active_licenses_info" FROMINSTANCETYPE="Source Definition" TOFIELD="role_code" TOINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Application Source Qualifier"/>
++                <CONNECTOR FROMFIELD="date_id" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="date_id" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="resource_id" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="resource_id" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="platform" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="platform" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="organization_xid" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="organization_xid" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="organization_sk" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="organization_sk" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="institution_name" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="institution_name" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="user_xid" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="user_xid" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="user_sk" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="user_sk" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="start_datetime" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="start_datetime" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="end_datetime" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="end_datetime" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="country_code" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="country_code" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="role_code" FROMINSTANCE="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" FROMINSTANCETYPE="Application Source Qualifier" TOFIELD="role_code" TOINSTANCE="EXP_EDW_FA4_HC" TOINSTANCETYPE="Expression"/>
++                <CONNECTOR FROMFIELD="date_id" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="date_id" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="date_id" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="date_id" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="resource_id" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="resource_id" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="resource_id" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="resource_id" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="platform" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="platform" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="platform" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="platform" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="organization_xid" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="organization_xid" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="organization_xid" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="organization_xid" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="organization_sk" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="organization_sk" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="organization_sk" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="organization_sk" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="institution_name" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="institution_name" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="institution_name" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="institution_name" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="user_xid" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="user_xid" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="user_xid" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="user_xid" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="user_sk" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="user_sk" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="user_sk" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="user_sk" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="start_datetime" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="start_datetime" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="start_datetime" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="start_datetime" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="end_datetime" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="end_datetime" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="end_datetime" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="end_datetime" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="country_code" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="country_code" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="country_code" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="country_code" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="role_code" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="role_code" TOINSTANCE="FIL_VALID_LICENSES" TOINSTANCETYPE="Filter"/>
++                <CONNECTOR FROMFIELD="role_code" FROMINSTANCE="FIL_VALID_LICENSES" FROMINSTANCETYPE="Filter" TOFIELD="role_code" TOINSTANCE="IUpdateStrategyNode8" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="date_id" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="date_id" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="resource_id" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="resource_id" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="platform" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="platform" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="organization_xid" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="organization_xid" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="organization_sk" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="organization_sk" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="institution_name" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="institution_name" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="user_xid" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="user_xid" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="user_sk" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="user_sk" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="start_datetime" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="start_datetime" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="end_datetime" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="end_datetime" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="country_code" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="country_code" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="role_code" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="role_code" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_INS_CHK" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_INS_CHK" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_SRC_CHK" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_SRC_CHK" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_RUN_ID" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_RUN_ID" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_SESSION_NAME" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_SESSION_NAME" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_METRICS_AREA_CD" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_METRICS_AREA_CD" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_INS_CNT" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_INS_CNT" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_SRC_CNT" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_SRC_CNT" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_LOAD_DATE" FROMINSTANCE="EXP_EDW_FA4_HC" FROMINSTANCETYPE="Expression" TOFIELD="O_LOAD_DATE" TOINSTANCE="AGG_AUDIT_DETAILS" TOINSTANCETYPE="Aggregator"/>
++                <CONNECTOR FROMFIELD="O_RUN_ID" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="O_RUN_ID_in" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="O_SESSION_NAME" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="O_SESSION_NAME_in" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="O_METRICS_AREA_CD" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="O_METRICS_AREA_CD_in" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="O_INS_CNT" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="TYPE_CD_in1" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="O_SRC_CNT" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="TYPE_CD_in2" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="O_LOAD_DATE" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="O_LOAD_DATE_in" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="OUT_TOTAL_INS" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="VALUE_in1" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="OUT_TOTAL_SRC" FROMINSTANCE="AGG_AUDIT_DETAILS" FROMINSTANCETYPE="Aggregator" TOFIELD="VALUE_in2" TOINSTANCE="NRM_AUDIT_DETAILS" TOINSTANCETYPE="Normalizer"/>
++                <CONNECTOR FROMFIELD="O_RUN_ID" FROMINSTANCE="NRM_AUDIT_DETAILS" FROMINSTANCETYPE="Normalizer" TOFIELD="O_RUN_ID" TOINSTANCE="IUpdateStrategyNode9" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="O_SESSION_NAME" FROMINSTANCE="NRM_AUDIT_DETAILS" FROMINSTANCETYPE="Normalizer" TOFIELD="O_SESSION_NAME" TOINSTANCE="IUpdateStrategyNode9" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="O_METRICS_AREA_CD" FROMINSTANCE="NRM_AUDIT_DETAILS" FROMINSTANCETYPE="Normalizer" TOFIELD="O_METRICS_AREA_CD" TOINSTANCE="IUpdateStrategyNode9" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="O_LOAD_DATE" FROMINSTANCE="NRM_AUDIT_DETAILS" FROMINSTANCETYPE="Normalizer" TOFIELD="O_LOAD_DATE" TOINSTANCE="IUpdateStrategyNode9" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="TYPE_CD" FROMINSTANCE="NRM_AUDIT_DETAILS" FROMINSTANCETYPE="Normalizer" TOFIELD="TYPE_CD" TOINSTANCE="IUpdateStrategyNode9" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="VALUE" FROMINSTANCE="NRM_AUDIT_DETAILS" FROMINSTANCETYPE="Normalizer" TOFIELD="VALUE" TOINSTANCE="IUpdateStrategyNode9" TOINSTANCETYPE="Update Strategy"/>
++                <CONNECTOR FROMFIELD="date_id" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="DATE_ID" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="resource_id" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="RESOURCE_ID" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="platform" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="PLATFORM" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="organization_xid" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="ORGANIZATION_XID" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="organization_sk" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="ORGANIZATION_SK" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="institution_name" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="INSTITUTION_NAME" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="user_xid" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="USER_XID" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="user_sk" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="USER_SK" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="start_datetime" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="START_DATETIME" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="end_datetime" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="END_DATETIME" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="country_code" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="COUNTRY_CODE" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="role_code" FROMINSTANCE="IUpdateStrategyNode8" FROMINSTANCETYPE="Update Strategy" TOFIELD="ROLE_CODE" TOINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="O_RUN_ID" FROMINSTANCE="IUpdateStrategyNode9" FROMINSTANCETYPE="Update Strategy" TOFIELD="RUN_ID" TOINSTANCE="EDWODS_AUDIT_DETAIL" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="O_SESSION_NAME" FROMINSTANCE="IUpdateStrategyNode9" FROMINSTANCETYPE="Update Strategy" TOFIELD="ETL_SESSION_NAME" TOINSTANCE="EDWODS_AUDIT_DETAIL" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="O_METRICS_AREA_CD" FROMINSTANCE="IUpdateStrategyNode9" FROMINSTANCETYPE="Update Strategy" TOFIELD="METRICS_AREA_CD" TOINSTANCE="EDWODS_AUDIT_DETAIL" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="O_LOAD_DATE" FROMINSTANCE="IUpdateStrategyNode9" FROMINSTANCETYPE="Update Strategy" TOFIELD="CREATION_DATE" TOINSTANCE="EDWODS_AUDIT_DETAIL" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="TYPE_CD" FROMINSTANCE="IUpdateStrategyNode9" FROMINSTANCETYPE="Update Strategy" TOFIELD="TYPE_CD" TOINSTANCE="EDWODS_AUDIT_DETAIL" TOINSTANCETYPE="Target Definition"/>
++                <CONNECTOR FROMFIELD="VALUE" FROMINSTANCE="IUpdateStrategyNode9" FROMINSTANCETYPE="Update Strategy" TOFIELD="VALUE" TOINSTANCE="EDWODS_AUDIT_DETAIL" TOINSTANCETYPE="Target Definition"/>
++                <TARGETLOADORDER ORDER="1" TARGETINSTANCE="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO"/>
++                <TARGETLOADORDER ORDER="1" TARGETINSTANCE="EDWODS_AUDIT_DETAIL"/>
++            </MAPPING>
++            <CONFIG DESCRIPTION="Default session configuration object" ISDEFAULT="YES" NAME="default_session_config" VERSIONNUMBER="1">
++                <ATTRIBUTE NAME="Log Options" VALUE="0"/>
++                <ATTRIBUTE NAME="Custom Properties" VALUE=""/>
++                <ATTRIBUTE NAME="DateTime Format String" VALUE="MM/DD/YYYY HH24:MI:SS.US"/>
++                <ATTRIBUTE NAME="Cache LOOKUP() function" VALUE="YES"/>
++                <ATTRIBUTE NAME="Session on Grid" VALUE=""/>
++                <ATTRIBUTE NAME="Maximum Partial Session Log Files" VALUE="1"/>
++                <ATTRIBUTE NAME="Writer Commit Statistics Log Frequency" VALUE="1"/>
++                <ATTRIBUTE NAME="Pre 85 Timestamp Compatibility" VALUE="NO"/>
++                <ATTRIBUTE NAME="Session Log File Max Time Period" VALUE="0"/>
++                <ATTRIBUTE NAME="Save session log by" VALUE="Session Runs"/>
++                <ATTRIBUTE NAME="Override tracing" VALUE="None"/>
++                <ATTRIBUTE NAME="Advanced" VALUE=""/>
++                <ATTRIBUTE NAME="Dynamic Partitioning" VALUE="Disabled"/>
++                <ATTRIBUTE NAME="Error handling" VALUE=""/>
++                <ATTRIBUTE NAME="Number of Partitions" VALUE="1"/>
++                <ATTRIBUTE NAME="Error Log DB Connection" VALUE=""/>
++                <ATTRIBUTE NAME="Partitioning Options" VALUE=""/>
++                <ATTRIBUTE NAME="Writer Commit Statistics Log Interval" VALUE="0"/>
++                <ATTRIBUTE NAME="Error Log Table Name Prefix" VALUE=""/>
++                <ATTRIBUTE NAME="Error Log File Directory" VALUE="$PMBadFileDir\"/>
++                <ATTRIBUTE NAME="On Pre-session command task error" VALUE="Stop"/>
++                <ATTRIBUTE NAME="On Pre-Post SQL error" VALUE="Stop"/>
++                <ATTRIBUTE NAME="Log Source Row Data" VALUE="NO"/>
++                <ATTRIBUTE NAME="Log Row Data" VALUE="YES"/>
++                <ATTRIBUTE NAME="Pre-build lookup cache" VALUE="Auto"/>
++                <ATTRIBUTE NAME="Default buffer block size" VALUE="Auto"/>
++                <ATTRIBUTE NAME="Stop on errors" VALUE="0"/>
++                <ATTRIBUTE NAME="Maximum Memory Allowed For Auto Memory Attributes" VALUE="512MB"/>
++                <ATTRIBUTE NAME="Line Sequential buffer length" VALUE="1024"/>
++                <ATTRIBUTE NAME="Is Enabled" VALUE="NO"/>
++                <ATTRIBUTE NAME="Data Column Delimiter" VALUE=","/>
++                <ATTRIBUTE NAME="Save session log for these runs" VALUE="0"/>
++                <ATTRIBUTE NAME="Session Log File Max Size" VALUE="0"/>
++                <ATTRIBUTE NAME="Error Log File Name" VALUE="s_mtt_01609V0Z000000000LIJ_filter_$$runId$$_error.csv"/>
++                <ATTRIBUTE NAME="On Stored Procedure error" VALUE="Stop"/>
++                <ATTRIBUTE NAME="Error Log Type" VALUE="None"/>
++                <ATTRIBUTE NAME="Maximum Percentage of Total Memory Allowed For Auto Memory Attributes" VALUE="5"/>
++                <ATTRIBUTE NAME="Constraint based load ordering" VALUE="NO"/>
++                <ATTRIBUTE NAME="Additional Concurrent Pipelines for Lookup Cache Creation" VALUE="Auto"/>
++            </CONFIG>
++            <WORKFLOW ISENABLED="YES" ISRUNNABLESERVICE="NO" ISSERVICE="NO" ISVALID="YES" NAME="wf_mtt_01609V0Z000000000LIJ_filter" REUSABLE_SCHEDULER="NO" SCHEDULERNAME="Scheduler" SUSPEND_ON_ERROR="NO" TASKS_MUST_RUN_ON_SERVER="NO" VERSIONNUMBER="1">
++                <SCHEDULER DESCRIPTION="" NAME="Scheduler" REUSABLE="NO" VERSIONNUMBER="1">
++                    <SCHEDULEINFO SCHEDULETYPE="ONDEMAND"/>
++                </SCHEDULER>
++                <TASK DESCRIPTION="Start Description" NAME="Start" REUSABLE="NO" TYPE="Start" VERSIONNUMBER="1"/>
++                <SESSION DESCRIPTION="Session for mapping Mapping0" ISVALID="YES" MAPPINGNAME="Mapping0" NAME="s_mtt_01609V0Z000000000LIJ_filter" REUSABLE="NO" SORTORDER="Binary" VERSIONNUMBER="1">
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="YES" PARTITIONTYPE="PASS THROUGH" PIPELINE="1" SINSTANCENAME="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" STAGE="1" TRANSFORMATIONNAME="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" TRANSFORMATIONTYPE="Target Definition"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="YES" PARTITIONTYPE="PASS THROUGH" PIPELINE="1" SINSTANCENAME="EDWODS_AUDIT_DETAIL" STAGE="1" TRANSFORMATIONNAME="EDWODS_AUDIT_DETAIL" TRANSFORMATIONTYPE="Target Definition"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" STAGE="2" TRANSFORMATIONNAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" TRANSFORMATIONTYPE="Application Source Qualifier"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="mv_pro_active_licenses_info" STAGE="1" TRANSFORMATIONNAME="mv_pro_active_licenses_info" TRANSFORMATIONTYPE="Source Definition"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="LKP_JOB_RUN" STAGE="2" TRANSFORMATIONNAME="LKP_JOB_RUN" TRANSFORMATIONTYPE="Lookup Procedure">
++                        <ATTRIBUTE NAME="Lookup table name" VALUE="&quot;EDWODS&quot;.&quot;EDWODS_JOB_RUN&quot;"/>
++                    </SESSTRANSFORMATIONINST>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="EXP_EDW_FA4_HC" STAGE="2" TRANSFORMATIONNAME="EXP_EDW_FA4_HC" TRANSFORMATIONTYPE="Expression"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="FIL_VALID_LICENSES" STAGE="2" TRANSFORMATIONNAME="FIL_VALID_LICENSES" TRANSFORMATIONTYPE="Filter"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="IUpdateStrategyNode8" STAGE="2" TRANSFORMATIONNAME="IUpdateStrategyNode8" TRANSFORMATIONTYPE="Update Strategy"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="AGG_AUDIT_DETAILS" STAGE="2" TRANSFORMATIONNAME="AGG_AUDIT_DETAILS" TRANSFORMATIONTYPE="Aggregator"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="NRM_AUDIT_DETAILS" STAGE="2" TRANSFORMATIONNAME="NRM_AUDIT_DETAILS" TRANSFORMATIONTYPE="Normalizer"/>
++                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="IUpdateStrategyNode9" STAGE="2" TRANSFORMATIONNAME="IUpdateStrategyNode9" TRANSFORMATIONTYPE="Update Strategy"/>
++                    <CONFIGREFERENCE REFOBJECTNAME="default_session_config" TYPE="Session config"/>
++                    <SESSIONEXTENSION NAME="Relational Writer" SINSTANCENAME="EDWODS_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO" SUBTYPE="Relational Writer" TRANSFORMATIONTYPE="Target Definition" TYPE="WRITER">
++                        <CONNECTIONREFERENCE CNXREFNAME="DB Connection" CONNECTIONNAME="Conn_01609V0B000000000005" CONNECTIONNUMBER="1" CONNECTIONSUBTYPE="ODBC" CONNECTIONTYPE="Relational" PARTITIONNAME="" VARIABLE=""/>
++                        <ATTRIBUTE NAME="Target load type" VALUE="Normal"/>
++                        <ATTRIBUTE NAME="Insert" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Update as Insert" VALUE="NO"/>
++                        <ATTRIBUTE NAME="Update as Update" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Update else Insert" VALUE="NO"/>
++                        <ATTRIBUTE NAME="Truncate target table option" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Delete" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Operation Type" VALUE="Insert"/>
++                        <ATTRIBUTE NAME="Reject file directory" VALUE="$PMBadFileDir\3T4j1XZet8VlbDtMBRLkKA\"/>
++                        <ATTRIBUTE NAME="Reject filename" VALUE="TGT_EDWODS_MV_PRO_ACTIVE_LICENSES_INFO_output1.bad"/>
++                    </SESSIONEXTENSION>
++                    <SESSIONEXTENSION NAME="Relational Writer" SINSTANCENAME="EDWODS_AUDIT_DETAIL" SUBTYPE="Relational Writer" TRANSFORMATIONTYPE="Target Definition" TYPE="WRITER">
++                        <CONNECTIONREFERENCE CNXREFNAME="DB Connection" CONNECTIONNAME="Conn_01609V0B000000000005" CONNECTIONNUMBER="1" CONNECTIONSUBTYPE="ODBC" CONNECTIONTYPE="Relational" PARTITIONNAME="" VARIABLE=""/>
++                        <ATTRIBUTE NAME="Target load type" VALUE="Normal"/>
++                        <ATTRIBUTE NAME="Insert" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Update as Insert" VALUE="NO"/>
++                        <ATTRIBUTE NAME="Update as Update" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Update else Insert" VALUE="NO"/>
++                        <ATTRIBUTE NAME="Truncate target table option" VALUE="NO"/>
++                        <ATTRIBUTE NAME="Delete" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Operation Type" VALUE="Insert"/>
++                        <ATTRIBUTE NAME="Reject file directory" VALUE="$PMBadFileDir\3T4j1XZet8VlbDtMBRLkKA\"/>
++                        <ATTRIBUTE NAME="Reject filename" VALUE="TGT_AUDIT_DETAILS_output1.bad"/>
++                    </SESSIONEXTENSION>
++                    <SESSIONEXTENSION NAME="databricksdelta_databricksdelta Reader" SINSTANCENAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" SUBTYPE="databricksdelta_databricksdelta Reader" TRANSFORMATIONTYPE="Application Source Qualifier" TYPE="READER">
++                        <CONNECTIONREFERENCE CNXREFNAME="databricksdelta_databricksdelta" CONNECTIONNAME="Conn_01609V0B0000000001EO" CONNECTIONNUMBER="1" CONNECTIONSUBTYPE="databricksdelta_databricksdelta" CONNECTIONTYPE="Application" PARTITIONNAME="" VARIABLE=""/>
++                        <ATTRIBUTE NAME="Table Name" VALUE=""/>
++                        <ATTRIBUTE NAME="Staging Location" VALUE=""/>
++                        <ATTRIBUTE NAME="Job Status Poll Interval" VALUE="30"/>
++                        <ATTRIBUTE NAME="Post-SQL" VALUE=""/>
++                        <ATTRIBUTE NAME="Gzip Compression" VALUE="YES"/>
++                        <ATTRIBUTE NAME="Job Timeout" VALUE="0"/>
++                        <ATTRIBUTE NAME="DB REST API Retry Interval" VALUE="30"/>
++                        <ATTRIBUTE NAME="Database Name" VALUE=""/>
++                        <ATTRIBUTE NAME="DB REST API Timeout" VALUE="600"/>
++                        <ATTRIBUTE NAME="JDBC Fetch Size" VALUE="0"/>
++                        <ATTRIBUTE NAME="Pre-SQL" VALUE=""/>
++                        <ATTRIBUTE NAME="SQL Override" VALUE=""/>
++                    </SESSIONEXTENSION>
++                    <SESSIONEXTENSION DSQINSTNAME="SRC_BI_MV_PRO_ACTIVE_LICENSES_INFO" DSQINSTTYPE="Application Source Qualifier" NAME="databricksdelta_databricksdelta Reader" SINSTANCENAME="mv_pro_active_licenses_info" SUBTYPE="databricksdelta_databricksdelta Reader" TRANSFORMATIONTYPE="Source Definition" TYPE="READER"/>
++                    <SESSIONEXTENSION NAME="Relational Lookup" SINSTANCENAME="LKP_JOB_RUN" SUBTYPE="Relational Lookup" TRANSFORMATIONTYPE="Lookup Procedure" TYPE="LOOKUPEXTENSION">
++                        <CONNECTIONREFERENCE CNXREFNAME="DB Connection" CONNECTIONNAME="Conn_01609V0B000000000005" CONNECTIONNUMBER="1" CONNECTIONSUBTYPE="ODBC" CONNECTIONTYPE="Relational" PARTITIONNAME="" VARIABLE=""/>
++                    </SESSIONEXTENSION>
++                    <ATTRIBUTE NAME="Allow Pushdown across Databases" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Enable high precision" VALUE="YES"/>
++                    <ATTRIBUTE NAME="Session retry on deadlock" VALUE="NO"/>
++                    <ATTRIBUTE NAME="User Defined Parameter File" VALUE=""/>
++                    <ATTRIBUTE NAME="Parameter Filename" VALUE=""/>
++                    <ATTRIBUTE NAME="Performance" VALUE=""/>
++                    <ATTRIBUTE NAME="Rollback Transactions on Errors" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Write Backward Compatible Session Log File" VALUE="NO"/>
++                    <ATTRIBUTE NAME="DTM buffer size" VALUE="Auto"/>
++                    <ATTRIBUTE NAME="Session Log File directory" VALUE="$PMSessionLogDir\"/>
++                    <ATTRIBUTE NAME="Pushdown Optimization Context" VALUE="None"/>
++                    <ATTRIBUTE NAME="Write performance data to repository" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Reinitialize aggregate cache" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Java Classpath" VALUE=""/>
++                    <ATTRIBUTE NAME="Number of rows to test" VALUE="1"/>
++                    <ATTRIBUTE NAME="$Target connection value" VALUE=""/>
++                    <ATTRIBUTE NAME="Session Log File Name" VALUE="s_mtt_01609V0Z000000000LIJ_filter_$$runId$$.log"/>
++                    <ATTRIBUTE NAME="Enable Test Load" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Allow Temporary Sequence for Pushdown" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Pushdown Optimization" VALUE="None"/>
++                    <ATTRIBUTE NAME="Incremental Aggregation" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Commit Interval" VALUE="10000"/>
++                    <ATTRIBUTE NAME="Commit On End Of File" VALUE="YES"/>
++                    <ATTRIBUTE NAME="Allow Temporary View for Pushdown" VALUE="NO"/>
++                    <ATTRIBUTE NAME="Treat source rows as" VALUE="Data driven"/>
++                    <ATTRIBUTE NAME="Commit Type" VALUE="Target"/>
++                    <ATTRIBUTE NAME="Recovery Strategy" VALUE="Fail task and continue workflow"/>
++                    <ATTRIBUTE NAME="Pushdown Optimization Fallback Option" VALUE="Partial PDO"/>
++                    <ATTRIBUTE NAME="Allow Pushdown for User Incompatible Connections" VALUE="NO"/>
++                    <ATTRIBUTE NAME="General Options" VALUE=""/>
++                    <ATTRIBUTE NAME="Collect performance data" VALUE="NO"/>
++                    <ATTRIBUTE NAME="$Source connection value" VALUE=""/>
++                <ATTRIBUTE NAME="Total source partitions" VALUE="1"/><ATTRIBUTE NAME="Total target partitions" VALUE="2"/></SESSION>
++                <TASKINSTANCE DESCRIPTION="Start Description" ISENABLED="YES" NAME="Start" REUSABLE="NO" TASKNAME="Start" TASKTYPE="Start"/>
++                <TASKINSTANCE DESCRIPTION="Session for mapping Mapping0" FAIL_PARENT_IF_INSTANCE_DID_NOT_RUN="NO" FAIL_PARENT_IF_INSTANCE_FAILS="NO" ISENABLED="YES" NAME="s_mtt_01609V0Z000000000LIJ_filter" REUSABLE="NO" TASKNAME="s_mtt_01609V0Z000000000LIJ_filter" TASKTYPE="Session" TREAT_INPUTLINK_AS_AND="YES"/>
++                <WORKFLOWLINK CONDITION="" FROMTASK="Start" TOTASK="s_mtt_01609V0Z000000000LIJ_filter"/>
++                <WORKFLOWVARIABLE DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="The time this task started" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.StartTime" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="The time this task completed" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.EndTime" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Status of this task's execution" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.Status" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Status of the previous task that is not disabled" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.PrevTaskStatus" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Error code for this task's execution" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.ErrorCode" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="Error message for this task's execution" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.ErrorMsg" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Rows successfully read" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.SrcSuccessRows" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Rows failed to read" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.SrcFailedRows" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Rows successfully loaded" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.TgtSuccessRows" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Rows failed to load" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.TgtFailedRows" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="First error code" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.FirstErrorCode" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Total number of transformation errors" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.TotalTransErrors" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="First error message" ISNULL="NO" ISPERSISTENT="NO" NAME="$s_mtt_01609V0Z000000000LIJ_filter.FirstErrorMsg" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="The time this task started" ISNULL="NO" ISPERSISTENT="NO" NAME="$Start.StartTime" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="date/time" DEFAULTVALUE="" DESCRIPTION="The time this task completed" ISNULL="NO" ISPERSISTENT="NO" NAME="$Start.EndTime" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Status of this task's execution" ISNULL="NO" ISPERSISTENT="NO" NAME="$Start.Status" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Status of the previous task that is not disabled" ISNULL="NO" ISPERSISTENT="NO" NAME="$Start.PrevTaskStatus" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="integer" DEFAULTVALUE="" DESCRIPTION="Error code for this task's execution" ISNULL="NO" ISPERSISTENT="NO" NAME="$Start.ErrorCode" USERDEFINED="NO"/>
++                <WORKFLOWVARIABLE DATATYPE="string" DEFAULTVALUE="" DESCRIPTION="Error message for this task's execution" ISNULL="NO" ISPERSISTENT="NO" NAME="$Start.ErrorMsg" USERDEFINED="NO"/>
++                <ATTRIBUTE NAME="Fail task after wait time" VALUE="NO"/>
++                <ATTRIBUTE NAME="Workflow Log File Directory" VALUE="$PMWorkflowLogDir\"/>
++                <ATTRIBUTE NAME="Assigned Web Services Hubs" VALUE=""/>
++                <ATTRIBUTE NAME="Save Workflow log by" VALUE="By runs"/>
++                <ATTRIBUTE NAME="Allow concurrent run with same run instance name" VALUE="NO"/>
++                <ATTRIBUTE NAME="Is Service Visible" VALUE="NO"/>
++                <ATTRIBUTE NAME="Parameter Filename" VALUE=""/>
++                <ATTRIBUTE NAME="Service Timeout" VALUE="0"/>
++                <ATTRIBUTE NAME="Workflow Log File Name" VALUE="wf_PromoItems.log"/>
++                <ATTRIBUTE NAME="Expected Service Time" VALUE="0"/>
++                <ATTRIBUTE NAME="Is Service Protected" VALUE="NO"/>
++                <ATTRIBUTE NAME="Service Name" VALUE=""/>
++                <ATTRIBUTE NAME="Maximum automatic recovery attempts" VALUE="5"/>
++                <ATTRIBUTE NAME="Write Backward Compatible Workflow Log File" VALUE="NO"/>
++                <ATTRIBUTE NAME="Enable HA recovery" VALUE="NO"/>
++                <ATTRIBUTE NAME="Maximum number of concurrent runs per Hub" VALUE="0"/>
++                <ATTRIBUTE NAME="Maximum number of concurrent runs" VALUE="0"/>
++                <ATTRIBUTE NAME="Service Level Name" VALUE="Default"/>
++                <ATTRIBUTE NAME="Save workflow log for these runs" VALUE="0"/>
++                <ATTRIBUTE NAME="Current Log Count" VALUE="0"/>
++                <ATTRIBUTE NAME="Automatically recover terminated tasks" VALUE="NO"/>
++                <ATTRIBUTE NAME="Allow concurrent run with unique run instance name" VALUE="NO"/>
++            </WORKFLOW>
++        </FOLDER>
++    <CONNECTION NAME="Conn_01609V0B0000000001EO" PASSWORD="" SUBTYPE="" TYPE="" USERNAME=""/><CONNECTION NAME="Conn_01609V0B000000000005" PASSWORD="" SUBTYPE="" TYPE="" USERNAME=""/></REPOSITORY>
++</POWERMART>
+\ No newline at end of file
+diff --git a/pyproject.toml b/pyproject.toml
+index 9b93610..df8f8e4 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -12,6 +12,7 @@ dependencies = ["pyyaml>=6"]
+ 
+ [project.optional-dependencies]
+ test = ["pytest>=7", "pyspark>=3.5,<4.1"]
++ai = ["anthropic>=0.40"]
+ 
+ [project.scripts]
+ infa2spark = "infa2spark.cli:main"
+diff --git a/scripts/make_filter_example.py b/scripts/make_filter_example.py
+new file mode 100644
+index 0000000..fbb1384
+--- /dev/null
++++ b/scripts/make_filter_example.py
+@@ -0,0 +1,75 @@
++"""Make a harder copy of the example export: insert a Filter transformation.
++
++The converter has no rule for Filter, and the filter condition uses REG_MATCH,
++which has no expression rule either. The copy is used to demo the AI step.
++
++    python scripts/make_filter_example.py
++
++Writes examples/mtt_01609V0Z000000000LIJ_filter/mtt_01609V0Z000000000LIJ_filter.xml
++"""
++from pathlib import Path
++import re
++
++ROOT = Path(__file__).resolve().parents[1]
++SRC = ROOT / "examples" / "mtt_01609V0Z000000000LIJ" / "mtt_01609V0Z000000000LIJ.xml"
++NEW_NAME = "mtt_01609V0Z000000000LIJ_filter"
++DST = ROOT / "examples" / NEW_NAME / f"{NEW_NAME}.xml"
++
++FILTER = "FIL_VALID_LICENSES"
++CONDITION = "NOT ISNULL(country_code) AND UPPER(role_code) != 'ADMIN' AND REG_MATCH(user_xid, '^[0-9]+$')"
++
++text = SRC.read_text(encoding="utf-8")
++lines = text.split("\n")
++
++
++def find(pattern, start=0):
++    for i in range(start, len(lines)):
++        if re.search(pattern, lines[i]):
++            return i
++    raise SystemExit(f"pattern not found: {pattern}")
++
++
++# 1. Filter transformation: same 12 pass-through ports as the Update Strategy that follows the Expression.
++us_start = find(r'<TRANSFORMATION NAME="IUpdateStrategyNode8"')
++us_end = find(r"</TRANSFORMATION>", us_start)
++ports = [l for l in lines[us_start + 1:us_end] if "<TRANSFORMFIELD" in l]
++cond = CONDITION.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
++filter_block = (
++    [f'                <TRANSFORMATION NAME="{FILTER}" OBJECTVERSION="1" REUSABLE="NO" TYPE="Filter" VERSIONNUMBER="1">']
++    + ports
++    + [f'                    <TABLEATTRIBUTE NAME="Filter Condition" VALUE="{cond}"/>',
++       '                    <TABLEATTRIBUTE NAME="Tracing Level" VALUE="Normal"/>',
++       "                </TRANSFORMATION>"]
++)
++lines[us_start:us_start] = filter_block
++
++# 2. Instance, placed right after the Expression instance.
++exp_inst = find(r'<INSTANCE NAME="EXP_EDW_FA4_HC"')
++lines.insert(exp_inst + 1,
++             f'                <INSTANCE NAME="{FILTER}" REUSABLE="NO" TRANSFORMATION_NAME="{FILTER}" '
++             f'TRANSFORMATION_TYPE="Filter" TYPE="TRANSFORMATION"/>')
++
++# 3. Re-wire the main branch: EXP -> US8 becomes EXP -> FILTER -> US8. The audit branch is untouched.
++rewired = []
++for l in lines:
++    if 'FROMINSTANCE="EXP_EDW_FA4_HC"' in l and 'TOINSTANCE="IUpdateStrategyNode8"' in l:
++        rewired.append(l.replace('TOINSTANCE="IUpdateStrategyNode8"', f'TOINSTANCE="{FILTER}"')
++                        .replace('TOINSTANCETYPE="Update Strategy"', 'TOINSTANCETYPE="Filter"'))
++        rewired.append(l.replace('FROMINSTANCE="EXP_EDW_FA4_HC"', f'FROMINSTANCE="{FILTER}"')
++                        .replace('FROMINSTANCETYPE="Expression"', 'FROMINSTANCETYPE="Filter"'))
++    else:
++        rewired.append(l)
++lines = rewired
++
++# 4. Session transformation instance.
++sess = find(r'SINSTANCENAME="EXP_EDW_FA4_HC"')
++lines.insert(sess + 1,
++             f'                    <SESSTRANSFORMATIONINST ISREPARTITIONPOINT="NO" PIPELINE="1" SINSTANCENAME="{FILTER}" '
++             f'STAGE="2" TRANSFORMATIONNAME="{FILTER}" TRANSFORMATIONTYPE="Filter"/>')
++
++out = "\n".join(lines)
++# 5. New task name everywhere the old one appears (workflow / session names).
++out = out.replace("mtt_01609V0Z000000000LIJ", NEW_NAME)
++DST.parent.mkdir(parents=True, exist_ok=True)
++DST.write_text(out, encoding="utf-8")
++print(f"wrote {DST.relative_to(ROOT)}")
+diff --git a/src/infa2spark/ai/__init__.py b/src/infa2spark/ai/__init__.py
+new file mode 100644
+index 0000000..9f0ac28
+--- /dev/null
++++ b/src/infa2spark/ai/__init__.py
+@@ -0,0 +1,6 @@
++"""AI-assisted conversion for the parts of a mapping that have no rule."""
++from .client import AnthropicClient, GroqClient, LLMClient, AIConfigError, AIClientError, make_client
++from .converter import AIConverter, AIConversionError
++
++__all__ = ["AIConverter", "AIConversionError", "AnthropicClient", "GroqClient", "LLMClient",
++           "AIConfigError", "AIClientError", "make_client"]
+diff --git a/src/infa2spark/ai/client.py b/src/infa2spark/ai/client.py
+new file mode 100644
+index 0000000..eddc891
+--- /dev/null
++++ b/src/infa2spark/ai/client.py
+@@ -0,0 +1,103 @@
++"""The language model behind the AI step.
++
++`LLMClient` is the only thing the converter needs: a `complete()` method.
++`AnthropicClient` is the real implementation. Tests use a fake one.
++The API key is read from the ANTHROPIC_API_KEY environment variable and is never
++written to a file or to the generated notebooks.
++"""
++from __future__ import annotations
++
++import json
++import os
++import time
++import urllib.error
++import urllib.request
++from typing import Protocol
++
++DEFAULT_MODEL = "claude-sonnet-5-5"
++DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"   # Groq retired llama-3.3-70b-versatile on 2026-08-16
++GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
++
++
++class AIConfigError(Exception):
++    """The AI step is switched on but cannot run (no key, package not installed)."""
++
++
++class AIClientError(Exception):
++    """A call to the model failed (network, rate limit, bad request). The converter falls back to a stub."""
++
++
++class LLMClient(Protocol):
++    model: str
++
++    def complete(self, system: str, messages: list[dict]) -> str:
++        """Send a system prompt and chat messages, return the reply text."""
++        ...
++
++
++class AnthropicClient:
++    def __init__(self, model: str | None = None, api_key: str | None = None, max_tokens: int = 4096):
++        key = api_key or os.environ.get("ANTHROPIC_API_KEY")
++        if not key:
++            raise AIConfigError(
++                "ANTHROPIC_API_KEY is not set. Create an API key at console.anthropic.com "
++                "(a Claude Pro chat subscription does not include API access) and set it as an environment variable.")
++        try:
++            import anthropic
++        except ImportError as exc:  # pragma: no cover - depends on the environment
++            raise AIConfigError("The 'anthropic' package is not installed. Run: pip install anthropic") from exc
++        self._client = anthropic.Anthropic(api_key=key)
++        self.model = model or os.environ.get("INFA2SPARK_AI_MODEL") or DEFAULT_MODEL
++        self.max_tokens = max_tokens
++
++    def complete(self, system: str, messages: list[dict]) -> str:
++        import anthropic
++        try:
++            reply = self._client.messages.create(
++                model=self.model, max_tokens=self.max_tokens, system=system, messages=messages)
++        except anthropic.APIError as exc:
++            raise AIClientError(f"Anthropic API error: {exc}") from exc
++        return "".join(block.text for block in reply.content if getattr(block, "type", "") == "text")
++
++
++class GroqClient:
++    """Groq's OpenAI-compatible chat endpoint (free tier available). Uses only the standard library."""
++
++    def __init__(self, model: str | None = None, api_key: str | None = None, max_tokens: int = 4096,
++                 retries: int = 3):
++        self.api_key = api_key or os.environ.get("GROQ_API_KEY")
++        if not self.api_key:
++            raise AIConfigError("GROQ_API_KEY is not set. Create a free key at console.groq.com/keys "
++                                "and set it as an environment variable.")
++        self.model = model or os.environ.get("INFA2SPARK_AI_MODEL") or DEFAULT_GROQ_MODEL
++        self.max_tokens = max_tokens
++        self.retries = retries
++
++    def complete(self, system: str, messages: list[dict]) -> str:
++        body = json.dumps({"model": self.model, "max_tokens": self.max_tokens, "temperature": 0,
++                           "messages": [{"role": "system", "content": system}, *messages]}).encode()
++        request = urllib.request.Request(GROQ_URL, data=body, method="POST", headers={
++            "Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json",
++            "User-Agent": "infa2spark/0.1"})   # Groq's Cloudflare blocks Python's default agent (error 1010)
++        for attempt in range(self.retries + 1):
++            try:
++                with urllib.request.urlopen(request, timeout=120) as response:
++                    return json.loads(response.read())["choices"][0]["message"]["content"] or ""
++            except urllib.error.HTTPError as exc:
++                if exc.code == 429 and attempt < self.retries:      # free tier rate limit: wait and retry
++                    time.sleep(min(float(exc.headers.get("retry-after") or 5 * 2 ** attempt), 60))
++                    continue
++                detail = exc.read().decode(errors="replace")[:300]
++                raise AIClientError(f"Groq API error {exc.code}: {detail}") from exc
++            except (urllib.error.URLError, TimeoutError, KeyError, ValueError) as exc:
++                raise AIClientError(f"Groq call failed: {exc}") from exc
++        raise AIClientError("Groq rate limit: still limited after retries")
++
++
++def make_client(provider: str = "anthropic", model: str | None = None) -> LLMClient:
++    provider = (provider or "anthropic").lower()
++    if provider == "anthropic":
++        return AnthropicClient(model=model)
++    if provider == "groq":
++        return GroqClient(model=model)
++    raise AIConfigError(f"Unknown AI provider {provider!r}; use 'anthropic' or 'groq'")
+diff --git a/src/infa2spark/ai/converter.py b/src/infa2spark/ai/converter.py
+new file mode 100644
+index 0000000..06bcc00
+--- /dev/null
++++ b/src/infa2spark/ai/converter.py
+@@ -0,0 +1,296 @@
++"""Convert one transformation with a language model, then check what came back.
++
++Flow for one node:
++  1. Build a prompt from the IR (ports, expressions, properties, upstream columns).
++  2. Reuse a cached answer if the same prompt was answered before (so reruns are repeatable).
++  3. Otherwise ask the model, then check the code. If a check fails, tell the model what
++     was wrong and ask once more (max_attempts).
++  4. Return a notebook Cell marked as AI-generated.
++
++Checks, in order:
++  * syntax: the code parses;
++  * safety: no imports, file or network access, no reading or writing tables;
++  * contract: it assigns the expected output variable;
++  * run (when pyspark is installed): it runs on made-up data and returns exactly the
++    expected columns with the expected types.
++"""
++from __future__ import annotations
++
++import ast
++import hashlib
++import json
++import re
++import sys
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Optional
++
++from ..codegen.base import AI, Cell, GenContext
++from ..ir import model as m
++from .client import AIClientError, LLMClient
++
++PROMPT_VERSION = "1"
++
++
++class AIConversionError(Exception):
++    pass
++
++
++SYSTEM_PROMPT = """You convert ONE transformation of an Informatica Cloud (IICS) mapping into PySpark code for a Databricks notebook.
++
++Rules:
++1. Reply with exactly one ```python code block and nothing else.
++2. The code may use only: `F` (pyspark.sql.functions), `IFN` (helper module), `ctx.run_ts`, `ctx.param(name)` and the
++   upstream DataFrame variables listed in the request. No imports. Do not read or write any data, and do not use
++   `spark`, `dbutils`, files or the network.
++3. Assign the result to the variable named `output_var`. It must be a DataFrame with exactly the listed output columns,
++   in the same order, with the same names, and every column cast to its stated Spark type.
++4. Follow Informatica behaviour, not just Spark defaults. Informatica evaluates expressions per row, string
++   comparison is case sensitive, and NULL handling follows SQL. Port expressions use Informatica syntax
++   (IIF, ISNULL, DECODE, REG_MATCH, ...): translate them faithfully.
++5. The first line must be a comment `# AI: <one line saying what the code does>`. Whenever you had to assume
++   something about Informatica behaviour, add a comment starting with `# REVIEW:` that states the assumption.
++6. Keep it simple and readable. One statement that builds the DataFrame is ideal.
++
++Example request (abridged):
++{"informatica_type": "Sorter", "output_var": "df_srt_orders",
++ "upstream": [{"var": "df_exp_orders", "columns": [{"name": "ID", "type": "bigint"}, {"name": "AMOUNT", "type": "double"}]}],
++ "attributes": {"Case Sensitive": "YES"},
++ "ports": [{"name": "ID", "port_type": "INPUT/OUTPUT", "spark_type": "bigint", "sort_key": "ID ASCENDING"},
++           {"name": "AMOUNT", "port_type": "INPUT/OUTPUT", "spark_type": "double", "sort_key": "AMOUNT DESCENDING"}]}
++
++Example reply:
++```python
++# AI: sort by ID ascending, then AMOUNT descending
++df_srt_orders = df_exp_orders.select(
++    F.col("ID").cast("bigint").alias("ID"),
++    F.col("AMOUNT").cast("double").alias("AMOUNT"),
++).orderBy(F.col("ID").asc(), F.col("AMOUNT").desc())
++```"""
++
++_FORBIDDEN_NAMES = {"os", "sys", "subprocess", "open", "exec", "eval", "compile", "__import__", "input",
++                    "globals", "locals", "spark", "dbutils", "requests", "socket"}
++_FORBIDDEN_ATTRS = {"write", "read", "save", "saveAsTable", "load", "sql", "table", "toPandas", "rdd", "system"}
++
++
++# ------------------------------------------------------------------------------------ checks
++def extract_code(reply: str) -> str:
++    blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", reply, flags=re.DOTALL)
++    if len(blocks) != 1:
++        raise AIConversionError(f"expected exactly one ```python code block in the reply, found {len(blocks)}")
++    return blocks[0].strip("\n")
++
++
++def check_static(code: str, output_var: str) -> None:
++    """Syntax, safety and contract checks. Raises AIConversionError with a message the model can act on."""
++    try:
++        tree = ast.parse(code)
++    except SyntaxError as exc:
++        raise AIConversionError(f"the code has a syntax error: {exc.msg} (line {exc.lineno})") from exc
++    assigned = set()
++    for node in ast.walk(tree):
++        if isinstance(node, (ast.Import, ast.ImportFrom)):
++            raise AIConversionError("imports are not allowed; use only F, IFN, ctx and the upstream variables")
++        if isinstance(node, ast.Name) and node.id in _FORBIDDEN_NAMES:
++            raise AIConversionError(f"'{node.id}' is not allowed in generated code")
++        if isinstance(node, ast.Attribute):
++            if node.attr in _FORBIDDEN_ATTRS or node.attr.startswith("__"):
++                raise AIConversionError(f"'.{node.attr}' is not allowed in generated code")
++    for stmt in tree.body:
++        if isinstance(stmt, ast.Assign):
++            assigned.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
++    if output_var not in assigned:
++        raise AIConversionError(f"the code must assign the result to the variable `{output_var}`")
++
++
++def _ensure_runtime_on_path() -> None:
++    try:
++        import infa2spark_runtime  # noqa: F401
++    except ImportError:
++        runtime = Path(__file__).resolve().parents[3] / "runtime"
++        if runtime.is_dir():
++            sys.path.insert(0, str(runtime))
++
++
++_SPARK = None
++
++
++def _spark():
++    global _SPARK
++    if _SPARK is None:
++        from pyspark.sql import SparkSession
++        _SPARK = (SparkSession.builder.master("local[1]").appName("infa2spark-ai-check")
++                  .config("spark.ui.enabled", "false").config("spark.sql.shuffle.partitions", "1")
++                  .config("spark.sql.session.timeZone", "UTC").getOrCreate())
++        _SPARK.sparkContext.setLogLevel("ERROR")
++    return _SPARK
++
++
++def spark_available() -> bool:
++    try:
++        import pyspark  # noqa: F401
++        return True
++    except ImportError:
++        return False
++
++
++def spark_usable() -> bool:
++    """True if a local Spark session can actually start (pyspark installed AND Java found)."""
++    if not spark_available():
++        return False
++    try:
++        _spark()
++        return True
++    except Exception:
++        return False
++
++
++def check_on_spark(code: str, payload: dict) -> None:
++    """Run the code on made-up upstream data and compare the result with the expected columns."""
++    _ensure_runtime_on_path()
++    from pyspark.sql import DataFrame, functions as F
++    from infa2spark.testing import synthetic_frame
++    from infa2spark_runtime import LocalRunContext, functions as IFN
++
++    spark = _spark()
++    scope = {"F": F, "IFN": IFN, "__builtins__": __builtins__}
++    scope["ctx"] = LocalRunContext(spark, {}, pipeline="ai-check")
++    for up in payload["upstream"]:
++        scope[up["var"]] = synthetic_frame(spark, {c["name"]: c["type"] for c in up["columns"]}, 6)
++    try:
++        exec(compile(code, "<ai-generated>", "exec"), scope)
++        result = scope[payload["output_var"]]
++        if not isinstance(result, DataFrame):
++            raise AIConversionError(f"`{payload['output_var']}` is not a DataFrame")
++        expected = payload["output_columns"]
++        if result.columns != [c["name"] for c in expected]:
++            raise AIConversionError(
++                f"output columns are {result.columns} but must be exactly {[c['name'] for c in expected]}")
++        got = dict(result.dtypes)
++        wrong = [f"{c['name']} is {got[c['name']]}, expected {c['type']}" for c in expected if got[c["name"]] != c["type"]]
++        if wrong:
++            raise AIConversionError("column types differ: " + "; ".join(wrong))
++        result.collect()  # forces Spark to run the whole plan
++    except AIConversionError:
++        raise
++    except Exception as exc:  # any Spark or Python error: hand the message back to the model
++        text = str(exc).strip().splitlines()
++        raise AIConversionError(f"running the code on test data failed: {exc.__class__.__name__}: "
++                                f"{' '.join(text[:3])[:600]}") from exc
++
++
++# ------------------------------------------------------------------------------------ converter
++@dataclass
++class AIConverter:
++    client: LLMClient
++    cache_dir: Optional[Path] = None
++    validate: str = "spark"        # "spark" runs the code on made-up data; "syntax" only checks it statically
++    max_attempts: int = 2
++    _spark_checked: bool = False
++
++    def __post_init__(self):
++        if self.cache_dir is not None:
++            self.cache_dir = Path(self.cache_dir)
++        if self.validate == "spark" and not spark_available():
++            self.validate = "syntax"
++            self.downgraded = True
++        else:
++            self.downgraded = False
++
++    # -- prompt ---------------------------------------------------------------------------------
++    def build_payload(self, node: m.Node, gen: GenContext) -> dict:
++        upstream = []
++        for up_id in node.upstream:
++            up = gen.pipeline.nodes[up_id]
++            upstream.append({
++                "var": gen.var(up_id),
++                "name": up_id,
++                "columns": [{"name": p.name, "type": p.spark_type} for p in up.ports if p.is_output],
++            })
++        outputs = [p for p in node.ports if p.is_output]
++        return {
++            "informatica_type": node.informatica_type,
++            "transformation_name": node.id,
++            "output_var": gen.var(node.id),
++            "upstream": upstream,
++            "links": [{"from_var": gen.var(e.from_node), "from_port": e.from_port, "to_port": e.to_port}
++                      for e in node.inputs],
++            "attributes": node.props.get("attributes", {}),
++            "ports": [{"name": p.name, "port_type": p.port_type, "informatica_type": p.datatype,
++                       "spark_type": p.spark_type, **({"expression": p.expression} if p.expression else {})}
++                      for p in node.ports],
++            "output_columns": [{"name": p.name, "type": p.spark_type} for p in outputs],
++        }
++
++    @staticmethod
++    def fingerprint(model: str, payload: dict) -> str:
++        blob = json.dumps({"v": PROMPT_VERSION, "model": model, "payload": payload}, sort_keys=True)
++        return hashlib.sha256(blob.encode()).hexdigest()
++
++    # -- main entry -----------------------------------------------------------------------------
++    def convert_node(self, node: m.Node, gen: GenContext) -> Cell:
++        payload = self.build_payload(node, gen)
++        if not payload["output_columns"]:
++            raise AIConversionError("the transformation has no output ports")
++        key = self.fingerprint(self.client.model, payload)
++        code, attempts, cached = self._cached(key), 0, False
++        if code is not None:
++            cached = True
++            check_static(code, payload["output_var"])
++        else:
++            code, attempts = self._ask(payload)
++            self._store(key, code, payload)
++
++        origin = "cached answer" if cached else f"attempt {attempts}"
++        gen.mark(node, AI, f"Converted by AI ({self.client.model}, {origin}, prompt {key[:8]}). "
++                           f"Review the generated cell before use; run mode: {self.validate}")
++        header = f"# AI-GENERATED by {self.client.model} (prompt {key[:8]}). Review before relying on it.\n"
++        title = f"AI-generated: {node.informatica_type} {node.id}"
++        return Cell(title, header + code, node.id)
++
++    def _ask(self, payload: dict) -> tuple[str, int]:
++        if self.validate == "spark" and not self._spark_checked:
++            self._spark_checked = True
++            if not spark_usable():       # e.g. no Java on this machine: that is not the model's fault
++                self.validate = "syntax"
++                self.downgraded = True
++                print("NOTE local Spark could not start (is Java installed?). AI code gets static checks only "
++                      "and is not run on test data.", file=sys.stderr)
++        messages = [{"role": "user", "content": "Convert this transformation.\n\n" + json.dumps(payload, indent=2)}]
++        last_error = ""
++        for attempt in range(1, self.max_attempts + 1):
++            try:
++                reply = self.client.complete(SYSTEM_PROMPT, messages)
++            except AIClientError as exc:
++                raise AIConversionError(f"the model call failed: {exc}") from exc
++            try:
++                code = extract_code(reply)
++                check_static(code, payload["output_var"])
++                if self.validate == "spark":
++                    check_on_spark(code, payload)
++                return code, attempt
++            except AIConversionError as exc:
++                last_error = str(exc)
++                messages += [
++                    {"role": "assistant", "content": reply},
++                    {"role": "user", "content": f"That did not pass the check: {last_error}\n"
++                                                f"Reply again with one corrected ```python block."},
++                ]
++        raise AIConversionError(f"the model's code failed the checks after {self.max_attempts} attempts: {last_error}")
++
++    # -- cache ----------------------------------------------------------------------------------
++    def _cached(self, key: str) -> Optional[str]:
++        if self.cache_dir is None:
++            return None
++        path = self.cache_dir / f"{key}.json"
++        if path.is_file():
++            return json.loads(path.read_text(encoding="utf-8"))["code"]
++        return None
++
++    def _store(self, key: str, code: str, payload: dict) -> None:
++        if self.cache_dir is None:
++            return
++        self.cache_dir.mkdir(parents=True, exist_ok=True)
++        entry = {"model": self.client.model, "prompt_version": PROMPT_VERSION,
++                 "node": payload["transformation_name"], "code": code, "payload": payload}
++        (self.cache_dir / f"{key}.json").write_text(json.dumps(entry, indent=2), encoding="utf-8")
+diff --git a/src/infa2spark/cli.py b/src/infa2spark/cli.py
+index 6b01a0c..b8c4e53 100644
+--- a/src/infa2spark/cli.py
++++ b/src/infa2spark/cli.py
+@@ -2,6 +2,7 @@
+ from __future__ import annotations
+ 
+ import argparse
++import os
+ from pathlib import Path
+ import sys
+ 
+@@ -12,12 +13,12 @@ from .codegen.generator import generate
+ from .packaging import notebook, report, testgen
+ 
+ 
+-def convert(xml_path: str | Path, out_dir: str | Path, name: str | None = None) -> Path:
++def convert(xml_path: str | Path, out_dir: str | Path, name: str | None = None, ai=None) -> Path:
+     export = parse_file(xml_path)
+     pipeline = build_pipeline(export)
+     if name:
+         pipeline.name = name
+-    gp = generate(pipeline)
++    gp = generate(pipeline, ai=ai)
+ 
+     folder = Path(out_dir) / pipeline.name
+     (folder / "tests").mkdir(parents=True, exist_ok=True)
+@@ -52,6 +53,14 @@ def main(argv: list[str] | None = None) -> int:
+     c.add_argument("--out", default="output", help="output folder (default: output)")
+     c.add_argument("--name", help="override the pipeline folder name (single file only)")
+     c.add_argument("--strict", action="store_true", help="exit with code 2 if anything is not converted")
++    c.add_argument("--ai", action="store_true",
++                   help="use a language model for transformations that have no rule (needs ANTHROPIC_API_KEY)")
++    c.add_argument("--ai-provider", choices=["anthropic", "groq"], default=os.environ.get("INFA2SPARK_AI_PROVIDER", "anthropic"),
++                   help="anthropic (ANTHROPIC_API_KEY) or groq (GROQ_API_KEY, free tier available)")
++    c.add_argument("--ai-model", help="model name (default: INFA2SPARK_AI_MODEL, else claude-sonnet-5-5 / openai/gpt-oss-120b)")
++    c.add_argument("--ai-cache", default="ai_cache", help="folder that remembers AI answers so reruns match (default: ai_cache)")
++    c.add_argument("--ai-validate", choices=["spark", "syntax"], default="spark",
++                   help="spark: also run the AI code on made-up data (needs pyspark); syntax: static checks only")
+     i = sub.add_parser("inspect", help="print the transformations of an export in execution order")
+     i.add_argument("xml")
+     args = ap.parse_args(argv)
+@@ -60,10 +69,21 @@ def main(argv: list[str] | None = None) -> int:
+         _inspect(args.xml)
+         return 0
+ 
++    ai = None
++    if args.ai:
++        from .ai import AIConverter, make_client, AIConfigError
++        try:
++            ai = AIConverter(make_client(args.ai_provider, args.ai_model), cache_dir=args.ai_cache, validate=args.ai_validate)
++        except AIConfigError as exc:
++            print(f"ERROR {exc}", file=sys.stderr)
++            return 1
++        if ai.downgraded:
++            print("NOTE pyspark is not installed: AI code gets static checks only, it is not run on test data.", file=sys.stderr)
++
+     incomplete = False
+     for xml in args.xml:
+         try:
+-            folder, gp = convert(xml, args.out, args.name if len(args.xml) == 1 else None)
++            folder, gp = convert(xml, args.out, args.name if len(args.xml) == 1 else None, ai=ai)
+         except ParseError as exc:
+             print(f"ERROR {exc}", file=sys.stderr)
+             incomplete = True
+diff --git a/src/infa2spark/codegen/base.py b/src/infa2spark/codegen/base.py
+index 394895c..c61b15b 100644
+--- a/src/infa2spark/codegen/base.py
++++ b/src/infa2spark/codegen/base.py
+@@ -9,6 +9,7 @@ from ..ir import model as m
+ 
+ RULE = "rule"            # converted by a deterministic rule
+ REVIEW = "review"        # converted by rule, but a person should check it (e.g. raw SQL filter)
++AI = "ai"                # converted by the language model; a person must review the generated cell
+ UNSUPPORTED = "unsupported"  # not converted: the cell raises NotImplementedError
+ 
+ 
+@@ -48,8 +49,9 @@ class ScalarLookup:
+ class GenContext:
+     """State shared by handlers while one pipeline is generated."""
+ 
+-    def __init__(self, pipeline: m.Pipeline):
++    def __init__(self, pipeline: m.Pipeline, ai=None):
+         self.pipeline = pipeline
++        self.ai = ai                          # optional AIConverter; None = rules only
+         self.cells: list[Cell] = []
+         self.results: dict[str, NodeResult] = {}
+         self.expressions: list[ExpressionRecord] = []
+@@ -68,7 +70,7 @@ class GenContext:
+ 
+     def mark(self, node: m.Node, status: str, note: str) -> None:
+         r = self.result(node)
+-        order = {RULE: 0, REVIEW: 1, UNSUPPORTED: 2}
++        order = {RULE: 0, REVIEW: 1, AI: 1, UNSUPPORTED: 2}
+         if order[status] > order[r.status]:
+             r.status = status
+         r.notes.append(note)
+diff --git a/src/infa2spark/codegen/generator.py b/src/infa2spark/codegen/generator.py
+index 370fea4..2470f04 100644
+--- a/src/infa2spark/codegen/generator.py
++++ b/src/infa2spark/codegen/generator.py
+@@ -21,8 +21,9 @@ class GeneratedPipeline:
+         return all(r.status != UNSUPPORTED for r in self.results)
+ 
+ 
+-def generate(pipeline: m.Pipeline) -> GeneratedPipeline:
+-    gen = GenContext(pipeline)
++def generate(pipeline: m.Pipeline, ai=None) -> GeneratedPipeline:
++    """`ai` is an optional AIConverter used for transformations that have no rule."""
++    gen = GenContext(pipeline, ai)
+     for node in pipeline.nodes.values():
+         handler = REGISTRY.get(node.kind, REGISTRY[m.UNSUPPORTED])
+         gen.result(node)
+diff --git a/src/infa2spark/codegen/handlers/unsupported.py b/src/infa2spark/codegen/handlers/unsupported.py
+index e6ba478..0aaecf5 100644
+--- a/src/infa2spark/codegen/handlers/unsupported.py
++++ b/src/infa2spark/codegen/handlers/unsupported.py
+@@ -3,12 +3,18 @@ from __future__ import annotations
+ 
+ from . import register
+ from ..base import Cell, GenContext, not_implemented, UNSUPPORTED
++from ...ai.converter import AIConversionError
+ from ...ir import model as m
+ 
+ 
+ @register(m.UNSUPPORTED)
+ def handle(node: m.Node, gen: GenContext) -> Cell:
+     reason = node.props.get("reason", f"{node.informatica_type} is not supported yet")
++    if gen.ai is not None and node.props.get("ai_eligible") and node.inputs:
++        try:
++            return gen.ai.convert_node(node, gen)
++        except AIConversionError as exc:
++            reason = f"{reason}; AI conversion failed: {exc}"
+     gen.mark(node, UNSUPPORTED, reason)
+     ports = ", ".join(p.name for p in node.ports)
+     code = f"# Ports: {ports}\n" + not_implemented(f"{node.id}: {reason}") + f"\n{gen.var(node.id)} = None"
+diff --git a/src/infa2spark/ir/builder.py b/src/infa2spark/ir/builder.py
+index b158860..ff1149a 100644
+--- a/src/infa2spark/ir/builder.py
++++ b/src/infa2spark/ir/builder.py
+@@ -214,6 +214,8 @@ def _build_node(export, inst: Instance, ext, register_connection, warnings) -> m
+         node.props["occurs"] = {f.name: max(1, f.occurs) for f in t.source_fields}
+     elif kind == m.UNSUPPORTED:
+         node.props["reason"] = f"Transformation type '{itype}' has no converter yet"
++        node.props["attributes"] = dict(a)       # e.g. a Filter's condition; read by the AI step
++        node.props["ai_eligible"] = True
+     return node
+ 
+ 
+diff --git a/src/infa2spark/packaging/notebook.py b/src/infa2spark/packaging/notebook.py
+index 80eaa18..6260427 100644
+--- a/src/infa2spark/packaging/notebook.py
++++ b/src/infa2spark/packaging/notebook.py
+@@ -2,7 +2,7 @@
+ from __future__ import annotations
+ 
+ from ..codegen.generator import GeneratedPipeline
+-from ..codegen.base import UNSUPPORTED, REVIEW
++from ..codegen.base import UNSUPPORTED, REVIEW, AI
+ from .. import __version__
+ 
+ _SEPARATOR = "\n\n# COMMAND ----------\n\n"
+@@ -55,7 +55,7 @@ def render(gp: GeneratedPipeline) -> str:
+     ]
+     for i, node in enumerate(p.nodes.values(), 1):
+         st = status.get(node.id, "")
+-        label = {UNSUPPORTED: "NOT CONVERTED", REVIEW: "rule, needs review"}.get(st, "rule")
++        label = {UNSUPPORTED: "NOT CONVERTED", REVIEW: "rule, needs review", AI: "AI-generated, needs review"}.get(st, "rule")
+         overview.append(f"| {i} | {node.label or node.id} | {node.informatica_type} | {label} |")
+     overview += ["", "Widget `env` selects `config/<env>.yaml` (connections, secret scope)."]
+     if not gp.fully_converted:
+diff --git a/src/infa2spark/packaging/report.py b/src/infa2spark/packaging/report.py
+index dafe127..23339cd 100644
+--- a/src/infa2spark/packaging/report.py
++++ b/src/infa2spark/packaging/report.py
+@@ -2,7 +2,7 @@
+ from __future__ import annotations
+ 
+ from ..codegen.generator import GeneratedPipeline
+-from ..codegen.base import RULE, REVIEW, UNSUPPORTED
++from ..codegen.base import RULE, REVIEW, AI, UNSUPPORTED
+ from .. import __version__
+ 
+ 
+@@ -12,7 +12,7 @@ def _cell(text: str) -> str:
+ 
+ def render(gp: GeneratedPipeline) -> str:
+     p = gp.pipeline
+-    counts = {s: sum(1 for r in gp.results if r.status == s) for s in (RULE, REVIEW, UNSUPPORTED)}
++    counts = {s: sum(1 for r in gp.results if r.status == s) for s in (RULE, REVIEW, AI, UNSUPPORTED)}
+     expr_counts = {s: sum(1 for e in gp.expressions if e.status == s) for s in (RULE, UNSUPPORTED)}
+     status = "Ready for a test run" if gp.fully_converted else "Not complete: some steps need manual work"
+     out = [
+@@ -32,14 +32,14 @@ def render(gp: GeneratedPipeline) -> str:
+         f"| Not converted | {counts[UNSUPPORTED]} |",
+         f"| Expressions converted by rule | {expr_counts[RULE]} |",
+         f"| Expressions not converted | {expr_counts[UNSUPPORTED]} |",
+-        f"| AI-assisted conversions | 0 (AI assistance is not part of this version) |",
++        f"| **AI-generated transformations (review required)** | {counts[AI]} |",
+         "",
+         "## Transformations",
+         "",
+         "| Step | IICS name | Type | Result | Notes |",
+         "|---|---|---|---|---|",
+     ]
+-    label = {RULE: "rule", REVIEW: "needs review", UNSUPPORTED: "**NOT CONVERTED**"}
++    label = {RULE: "rule", REVIEW: "needs review", AI: "**AI-generated, review**", UNSUPPORTED: "**NOT CONVERTED**"}
+     for i, r in enumerate(gp.results, 1):
+         node = p.nodes[r.node_id]
+         out.append(f"| {i} | {_cell(node.label or node.id)} | {_cell(r.informatica_type)} | {label[r.status]} | {_cell('; '.join(r.notes))} |")
+@@ -63,6 +63,7 @@ def render(gp: GeneratedPipeline) -> str:
+         "- `SYSDATE` is evaluated once per run (`ctx.run_ts`), so every row of a run carries the same timestamp.",
+         "- Lookups called with constant arguments are resolved once per run.",
+         "- Database validation against IICS output is not part of this version.",
++        "- AI-generated cells are labelled in the notebook and checked for syntax, safety and output columns (and run on made-up data when pyspark is installed). They are not proof of identical behaviour to IICS: review every `# REVIEW:` comment.",
+         "",
+     ]
+     return "\n".join(out)
+diff --git a/tests/test_ai.py b/tests/test_ai.py
+new file mode 100644
+index 0000000..95531cf
+--- /dev/null
++++ b/tests/test_ai.py
+@@ -0,0 +1,259 @@
++"""AI step tests. A fake model stands in for the real one, so these run offline and cost nothing.
++
++The example for these tests is the sample mapping with a Filter transformation inserted
++(examples/mtt_01609V0Z000000000LIJ_filter). The converter has no rule for Filter.
++"""
++import datetime as dt
++import json
++from pathlib import Path
++
++import pytest
++
++from infa2spark.ai import AIConverter, AIConversionError
++from infa2spark.ai.converter import check_static, extract_code
++from infa2spark.cli import convert
++from infa2spark.codegen.base import AI, UNSUPPORTED
++from infa2spark.testing import run_notebook
++from infa2spark_runtime import LocalRunContext
++from tests.helpers import ROOT
++
++FILTER_XML = ROOT / "examples" / "mtt_01609V0Z000000000LIJ_filter" / "mtt_01609V0Z000000000LIJ_filter.xml"
++COLUMNS = ["date_id", "resource_id", "platform", "organization_xid", "organization_sk", "institution_name",
++           "user_xid", "user_sk", "start_datetime", "end_datetime", "country_code", "role_code"]
++
++
++class FakeLLM:
++    """Plays back scripted replies. A reply may be a string or a function of the request payload."""
++
++    def __init__(self, *replies, model="fake-model"):
++        self.model = model
++        self.replies = list(replies)
++        self.calls = []
++
++    def complete(self, system, messages):
++        self.calls.append(messages)
++        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
++        if callable(reply):
++            payload = json.loads(messages[0]["content"].split("\n\n", 1)[1])
++            reply = reply(payload)
++        return reply
++
++
++def good_filter(payload):
++    """What a correct answer looks like, built from the request so the test also proves the request carries the data."""
++    cond = payload["attributes"]["Filter Condition"]
++    assert "REG_MATCH" in cond                      # the Filter condition reached the prompt
++    up = payload["upstream"][0]["var"]
++    out = payload["output_var"]
++    cols = ",\n    ".join(f'F.col("{c["name"]}").cast("{c["type"]}").alias("{c["name"]}")' for c in payload["output_columns"])
++    return f"""```python
++# AI: keep rows that have a country, a non-admin role and a numeric user id
++# REVIEW: REG_MATCH is assumed to match the whole value
++{out} = {up}.filter(
++    F.col("country_code").isNotNull()
++    & (F.upper(F.col("role_code")) != F.lit("ADMIN"))
++    & F.col("user_xid").rlike("^[0-9]+$")
++).select(
++    {cols}
++)
++```"""
++
++
++WRONG_COLUMNS = """```python
++df_fil_valid_licenses = df_exp_edw_fa4_hc.select("date_id")
++```"""
++USES_IMPORT = """```python
++import os
++df_fil_valid_licenses = df_exp_edw_fa4_hc
++```"""
++
++
++def source_frame(spark):
++    rows = [
++        # xid numeric, country set, not admin -> kept
++        (dt.date(2026, 11, 1), "r1", "p", "o1", "s1", "inst", "123", "u1", "a", "b", "IN", "teacher"),
++        # xid not numeric -> dropped
++        (dt.date(2026, 11, 2), "r2", "p", "o2", "s2", "inst", "abc", "u2", "a", "b", "IN", "teacher"),
++        # no country -> dropped
++        (dt.date(2026, 11, 3), "r3", "p", "o3", "s3", "inst", "456", "u3", "a", "b", None, "teacher"),
++        # admin (any case) -> dropped
++        (dt.date(2026, 11, 4), "r4", "p", "o4", "s4", "inst", "789", "u4", "a", "b", "IN", "Admin"),
++        # kept
++        (dt.date(2026, 11, 5), "r5", "p", "o5", "s5", "inst", "456", "u5", "a", "b", "US", "student"),
++    ]
++    schema = "date_id date, " + ", ".join(f"{c} string" for c in COLUMNS[1:])
++    return spark.createDataFrame(rows, schema)
++
++
++def run(spark, notebook):
++    job_run = spark.createDataFrame(
++        [("EXT_CLINICAL_REASONG", "P", None, None, None, 42.0)],
++        "JOB_ID string, JOB_STATUS string, JOB_START_DATE timestamp, JOB_END_DATE timestamp, MASTER_RUN_ID double, RUN_ID double")
++    ctx = LocalRunContext(spark, {"fact.mv_pro_active_licenses_info": source_frame(spark),
++                                  "EDWODS.EDWODS_JOB_RUN": job_run}, run_ts=dt.datetime(2026, 12, 4, 10, 30))
++    return run_notebook(notebook, ctx)
++
++
++def test_without_ai_the_filter_is_not_converted(tmp_path):
++    _, gp = convert(FILTER_XML, tmp_path)
++    assert not gp.fully_converted
++    assert [r.node_id for r in gp.results if r.status == UNSUPPORTED] == ["FIL_VALID_LICENSES"]
++
++
++def test_ai_converts_the_filter_and_the_notebook_runs(spark, tmp_path):
++    ai = AIConverter(FakeLLM(good_filter), validate="spark")
++    folder, gp = convert(FILTER_XML, tmp_path, ai=ai)
++    assert gp.fully_converted
++    assert {r.node_id: r.status for r in gp.results}["FIL_VALID_LICENSES"] == AI
++
++    notebook = (folder / "pipeline.py").read_text()
++    assert "AI-GENERATED by fake-model" in notebook
++    assert "# REVIEW: REG_MATCH is assumed" in notebook
++    assert "NotImplementedError" not in notebook
++    report = (folder / "conversion_report.md").read_text()
++    assert "AI-generated transformations (review required)** | 1" in report
++
++    ctx = run(spark, folder / "pipeline.py")
++    main = ctx.written["EDWODS.EDWODS_MV_PRO_ACTIVE_LICENSES_INFO"]
++    assert sorted(r.RESOURCE_ID for r in main.collect()) == ["r1", "r5"]          # the Filter's effect
++    audit = ctx.written["EDWODS.EDWODS_AUDIT_DETAIL"]
++    assert [r.VALUE for r in audit.collect()] == [5.0, 5.0]                        # audit branch sees all 5 rows
++
++
++def test_model_is_asked_again_with_the_error_when_its_code_fails_the_checks(spark, tmp_path):
++    llm = FakeLLM(WRONG_COLUMNS, good_filter)
++    ai = AIConverter(llm, validate="spark")
++    _, gp = convert(FILTER_XML, tmp_path, ai=ai)
++    assert gp.fully_converted
++    assert len(llm.calls) == 2
++    second = llm.calls[1]
++    assert "output columns are" in second[-1]["content"]       # told exactly what was wrong
++    note = next(r for r in gp.results if r.node_id == "FIL_VALID_LICENSES").notes[0]
++    assert "attempt 2" in note
++
++
++def test_a_model_that_keeps_failing_leaves_a_clear_stub(tmp_path):
++    ai = AIConverter(FakeLLM(WRONG_COLUMNS), validate="spark", max_attempts=2)
++    folder, gp = convert(FILTER_XML, tmp_path, ai=ai)
++    assert not gp.fully_converted
++    node = next(r for r in gp.results if r.node_id == "FIL_VALID_LICENSES")
++    assert node.status == UNSUPPORTED
++    assert any("AI conversion failed" in n for n in node.notes)
++    assert "NotImplementedError" in (folder / "pipeline.py").read_text()
++
++
++def test_answers_are_cached_so_a_rerun_needs_no_model(tmp_path):
++    cache = tmp_path / "cache"
++    first = FakeLLM(good_filter)
++    convert(FILTER_XML, tmp_path / "a", ai=AIConverter(first, cache_dir=cache, validate="syntax"))
++    assert len(first.calls) == 1 and len(list(cache.glob("*.json"))) == 1
++
++    second = FakeLLM("this model must not be called")
++    folder, gp = convert(FILTER_XML, tmp_path / "b", ai=AIConverter(second, cache_dir=cache, validate="syntax"))
++    assert second.calls == [] and gp.fully_converted
++    assert (tmp_path / "a" / gp.pipeline.name / "pipeline.py").read_text() == (folder / "pipeline.py").read_text()
++
++
++@pytest.mark.parametrize("code, message", [
++    ("import os\nx = 1", "imports are not allowed"),
++    ("x = open('f')", "not allowed"),
++    ("x = df.write.save('p')", "is not allowed in generated code"),
++    ("x = (", "syntax error"),
++    ("y = 1", "must assign the result to the variable `x`"),
++])
++def test_static_checks_reject_unsafe_or_wrong_code(code, message):
++    with pytest.raises(AIConversionError, match=message):
++        check_static(code, "x")
++
++
++def test_reply_must_contain_exactly_one_code_block():
++    assert extract_code("text\n```python\nx = 1\n```\n") == "x = 1"
++    with pytest.raises(AIConversionError):
++        extract_code("no code here")
++    with pytest.raises(AIConversionError):
++        extract_code("```python\nx=1\n```\n```python\ny=2\n```")
++
++
++# ---------------------------------------------------------------------------- Groq client (no network)
++import io
++import urllib.error
++
++from infa2spark.ai import AIClientError, GroqClient, make_client
++
++
++class _Response(io.BytesIO):
++    def __enter__(self):
++        return self
++
++    def __exit__(self, *exc):
++        return False
++
++
++def _ok(text):
++    return _Response(json.dumps({"choices": [{"message": {"content": text}}]}).encode())
++
++
++def test_groq_client_sends_an_openai_style_request(monkeypatch):
++    seen = {}
++
++    def fake_urlopen(request, timeout=0):
++        seen["url"], seen["auth"] = request.full_url, request.get_header("Authorization")
++        seen["agent"] = request.get_header("User-agent")
++        seen["body"] = json.loads(request.data)
++        return _ok("hello")
++
++    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
++    client = GroqClient(api_key="gsk_test")
++    assert client.complete("be brief", [{"role": "user", "content": "hi"}]) == "hello"
++    assert seen["url"] == "https://api.groq.com/openai/v1/chat/completions"
++    assert seen["auth"] == "Bearer gsk_test"
++    assert seen["agent"] == "infa2spark/0.1"          # without our own agent, Groq answers 403 (error 1010)
++    assert seen["body"]["messages"][0] == {"role": "system", "content": "be brief"}
++    assert seen["body"]["model"] == "openai/gpt-oss-120b"
++
++
++def test_groq_client_waits_and_retries_on_rate_limit(monkeypatch):
++    calls = []
++
++    def fake_urlopen(request, timeout=0):
++        calls.append(1)
++        if len(calls) == 1:
++            raise urllib.error.HTTPError(request.full_url, 429, "limit", {"retry-after": "0"}, io.BytesIO(b"slow down"))
++        return _ok("after retry")
++
++    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
++    assert GroqClient(api_key="k").complete("s", [{"role": "user", "content": "x"}]) == "after retry"
++    assert len(calls) == 2
++
++
++def test_groq_errors_become_a_clear_stub_not_a_crash(tmp_path, monkeypatch):
++    def fake_urlopen(request, timeout=0):
++        raise urllib.error.HTTPError(request.full_url, 401, "no", {}, io.BytesIO(b"invalid key"))
++
++    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
++    _, gp = convert(FILTER_XML, tmp_path, ai=AIConverter(GroqClient(api_key="bad"), validate="syntax"))
++    node = next(r for r in gp.results if r.node_id == "FIL_VALID_LICENSES")
++    assert node.status == UNSUPPORTED and any("Groq API error 401" in n for n in node.notes)
++
++
++def test_keys_are_required_and_provider_is_checked(monkeypatch):
++    monkeypatch.delenv("GROQ_API_KEY", raising=False)
++    with pytest.raises(Exception, match="GROQ_API_KEY"):
++        make_client("groq")
++    with pytest.raises(Exception, match="Unknown AI provider"):
++        make_client("other")
++
++
++def test_a_machine_without_working_spark_falls_back_to_static_checks(tmp_path, monkeypatch):
++    """No Java is not the model's fault: do not burn attempts on it, check statically and say so."""
++    def broken_spark():
++        raise RuntimeError("Java gateway process exited before sending its port number")
++
++    monkeypatch.setattr("infa2spark.ai.converter._spark", broken_spark)
++    llm = FakeLLM(good_filter)
++    ai = AIConverter(llm, validate="spark")
++    _, gp = convert(FILTER_XML, tmp_path, ai=ai)
++    assert gp.fully_converted and len(llm.calls) == 1
++    assert ai.validate == "syntax" and ai.downgraded
++    note = next(r for r in gp.results if r.node_id == "FIL_VALID_LICENSES").notes[0]
++    assert "run mode: syntax" in note

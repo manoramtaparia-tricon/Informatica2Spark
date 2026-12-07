@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..codegen.generator import GeneratedPipeline
-from ..codegen.base import RULE, REVIEW, UNSUPPORTED
+from ..codegen.base import RULE, REVIEW, AI, UNSUPPORTED
 from .. import __version__
 
 
@@ -12,7 +12,7 @@ def _cell(text: str) -> str:
 
 def render(gp: GeneratedPipeline) -> str:
     p = gp.pipeline
-    counts = {s: sum(1 for r in gp.results if r.status == s) for s in (RULE, REVIEW, UNSUPPORTED)}
+    counts = {s: sum(1 for r in gp.results if r.status == s) for s in (RULE, REVIEW, AI, UNSUPPORTED)}
     expr_counts = {s: sum(1 for e in gp.expressions if e.status == s) for s in (RULE, UNSUPPORTED)}
     status = "Ready for a test run" if gp.fully_converted else "Not complete: some steps need manual work"
     out = [
@@ -32,14 +32,14 @@ def render(gp: GeneratedPipeline) -> str:
         f"| Not converted | {counts[UNSUPPORTED]} |",
         f"| Expressions converted by rule | {expr_counts[RULE]} |",
         f"| Expressions not converted | {expr_counts[UNSUPPORTED]} |",
-        f"| AI-assisted conversions | 0 (AI assistance is not part of this version) |",
+        f"| **AI-generated transformations (review required)** | {counts[AI]} |",
         "",
         "## Transformations",
         "",
         "| Step | IICS name | Type | Result | Notes |",
         "|---|---|---|---|---|",
     ]
-    label = {RULE: "rule", REVIEW: "needs review", UNSUPPORTED: "**NOT CONVERTED**"}
+    label = {RULE: "rule", REVIEW: "needs review", AI: "**AI-generated, review**", UNSUPPORTED: "**NOT CONVERTED**"}
     for i, r in enumerate(gp.results, 1):
         node = p.nodes[r.node_id]
         out.append(f"| {i} | {_cell(node.label or node.id)} | {_cell(r.informatica_type)} | {label[r.status]} | {_cell('; '.join(r.notes))} |")
@@ -63,6 +63,7 @@ def render(gp: GeneratedPipeline) -> str:
         "- `SYSDATE` is evaluated once per run (`ctx.run_ts`), so every row of a run carries the same timestamp.",
         "- Lookups called with constant arguments are resolved once per run.",
         "- Database validation against IICS output is not part of this version.",
+        "- AI-generated cells are labelled in the notebook and checked for syntax, safety and output columns (and run on made-up data when pyspark is installed). They are not proof of identical behaviour to IICS: review every `# REVIEW:` comment.",
         "",
     ]
     return "\n".join(out)

@@ -14,7 +14,7 @@
 | Not converted | 0 |
 | Expressions converted by rule | 10 |
 | Expressions not converted | 0 |
-| AI-assisted conversions | 0 (AI assistance is not part of this version) |
+| **AI-generated transformations (review required)** | 0 |
 
 ## Transformations
 
@@ -70,3 +70,4 @@ Connection details are not in the IICS export. Fill them in `config/<env>.yaml`.
 - `SYSDATE` is evaluated once per run (`ctx.run_ts`), so every row of a run carries the same timestamp.
 - Lookups called with constant arguments are resolved once per run.
 - Database validation against IICS output is not part of this version.
+- AI-generated cells are labelled in the notebook and checked for syntax, safety and output columns (and run on made-up data when pyspark is installed). They are not proof of identical behaviour to IICS: review every `# REVIEW:` comment.

@@ -214,6 +214,8 @@ def _build_node(export, inst: Instance, ext, register_connection, warnings) -> m
         node.props["occurs"] = {f.name: max(1, f.occurs) for f in t.source_fields}
     elif kind == m.UNSUPPORTED:
         node.props["reason"] = f"Transformation type '{itype}' has no converter yet"
+        node.props["attributes"] = dict(a)       # e.g. a Filter's condition; read by the AI step
+        node.props["ai_eligible"] = True
     return node
 
 

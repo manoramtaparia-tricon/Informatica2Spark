@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..codegen.generator import GeneratedPipeline
-from ..codegen.base import UNSUPPORTED, REVIEW
+from ..codegen.base import UNSUPPORTED, REVIEW, AI
 from .. import __version__
 
 _SEPARATOR = "\n\n# COMMAND ----------\n\n"
@@ -55,7 +55,7 @@ def render(gp: GeneratedPipeline) -> str:
     ]
     for i, node in enumerate(p.nodes.values(), 1):
         st = status.get(node.id, "")
-        label = {UNSUPPORTED: "NOT CONVERTED", REVIEW: "rule, needs review"}.get(st, "rule")
+        label = {UNSUPPORTED: "NOT CONVERTED", REVIEW: "rule, needs review", AI: "AI-generated, needs review"}.get(st, "rule")
         overview.append(f"| {i} | {node.label or node.id} | {node.informatica_type} | {label} |")
     overview += ["", "Widget `env` selects `config/<env>.yaml` (connections, secret scope)."]
     if not gp.fully_converted:
